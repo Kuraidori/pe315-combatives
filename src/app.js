@@ -795,15 +795,33 @@ function renderSheetsPanel() {
   preview.innerHTML = markup; printContainer.innerHTML = markup;
 }
 
-function downloadPrintableHtml() {
-  const rKey = currentRoundKey(), rnd = state[rKey], list = getApprovedSheetMatchups(rKey);
+function downloadSheetsPdf() {
+  const rKey = currentRoundKey(), rnd = state[rKey], isGr2 = rKey === 'gr2', list = getApprovedSheetMatchups(rKey);
   if (list.length === 0) return showToast(`Approve at least one ${rnd.label} matchup first.`);
-  const markup = buildPe315PagesMarkup(list, rKey), styleBlock = document.querySelector('style').innerHTML;
-  const htmlDoc = `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8" /><title>${escHtml(state.sheetCourse)} ${escHtml(rnd.sheetGr)} — Bout Sheets</title><style>body{margin:0;padding:18px;background:#e2e8f0;font-family:Calibri,"Segoe UI",Arial,sans-serif}.print-toolbar{width:10.5in;margin:0 auto 14px;display:flex;justify-content:space-between;align-items:center;background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:10px 16px;font-size:13px}.print-toolbar button{background:#0f172a;color:#fff;border:none;padding:8px 16px;border-radius:6px;font-weight:700;cursor:pointer;font-size:13px}.pages-wrap{display:flex;flex-direction:column;gap:22px}${styleBlock}@media print{.print-toolbar{display:none!important}.pages-wrap{gap:0!important}body{background:#fff!important;padding:0!important}}</style></head><body><div class="print-toolbar"><div><strong>${escHtml(state.sheetCourse)} ${escHtml(rnd.sheetGr)}</strong> &mdash; ${list.length} approved bout(s) across ${Math.ceil(list.length / 2)} landscape page(s)</div><button onclick="window.print()">Print Landscape / Save as PDF</button></div><div class="pages-wrap">${markup}</div></body></html>`;
-  const blob = new Blob([htmlDoc], { type: 'text/html;charset=utf-8' }), url = URL.createObjectURL(blob), a = document.createElement('a');
-  a.href = url; a.download = `${(state.sheetCourse || 'PE315').replace(/\s+/g, '-')}-${(rnd.sheetGr || rKey).replace(/\s+/g, '-')}-sheets.html`;
-  document.body.appendChild(a); a.click(); document.body.removeChild(a); URL.revokeObjectURL(url);
-  showToast(`Downloaded print-ready ${rnd.sheetGr} landscape sheets (.html).`);
+  const gr1Scores = isGr2 ? getGr1Context().officialScores : null;
+  const pdfBytes = buildPe315SheetsPdf(list, {
+    isGr2,
+    course: state.sheetCourse || 'PE 315',
+    grLabel: rnd.sheetGr || (isGr2 ? 'GR 2' : 'GR 1'),
+    instructor: state.sheetInstructor || '',
+    section: state.sheetSection || '',
+    goVal: rnd.sheetGo || '',
+    dateStr: formatDisplayDate(rnd.sheetDate),
+    gr1Scores,
+    showAbility: state.sheetShowAbility,
+  });
+  const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const slug = (s) => String(s || '').trim().replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
+  const parts = [slug(state.sheetCourse || 'PE315'), slug(rnd.sheetGr || rKey), slug(state.context?.year), slug(rnd.sheetGo ? `Go${rnd.sheetGo}` : ''), slug(state.sheetSection)].filter(Boolean);
+  a.href = url;
+  a.download = `${parts.join('-')}-sheets.pdf`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  showToast(`Downloaded print-ready ${rnd.sheetGr} landscape PDF (${Math.ceil(list.length / 2)} page${Math.ceil(list.length / 2) === 1 ? '' : 's'}).`);
 }
 
 function updateGr2ScoresSummaryOnly() {
@@ -1231,7 +1249,7 @@ function wireEvents() {
     const rKey = currentRoundKey(), list = getApprovedSheetMatchups(rKey); if (list.length === 0) return showToast('Approve matchups before printing.');
     document.getElementById('print-only-container').innerHTML = buildPe315PagesMarkup(list, rKey); window.print();
   });
-  document.getElementById('btn-download-sheets').addEventListener('click', downloadPrintableHtml);
+  document.getElementById('btn-download-sheets').addEventListener('click', downloadSheetsPdf);
 
   // Auth Screen Events
   const setAuthMode = (mode) => {
