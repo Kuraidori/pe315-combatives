@@ -1,0 +1,1747 @@
+/**
+ * Combatives PE Matchmaker UI Controller v6
+ * Multi-User Auth + Year (2026-2050) / Go / Section Persistence + Course Director / Area Coordinator Admin Analytics
+ * Depends on matchmaker.js, xlsxExporter.js, and adminAnalytics.js loaded prior in index.html.
+ */
+
+const SAMPLE_ROSTER = [
+  { name: 'Marcus Reid', weight: 138, sex: 'M', ability: 2.5 },
+  { name: 'Devon Brooks', weight: 141, sex: 'M', ability: 3.0 },
+  { name: 'Lucas Morales', weight: 152, sex: 'M', ability: 1.5 },
+  { name: 'Ethan Park', weight: 156, sex: 'M', ability: 2.0 },
+  { name: 'Caleb Foster', weight: 158, sex: 'M', ability: 4.5 },
+  { name: 'Noah Bennett', weight: 164, sex: 'M', ability: 4.0 },
+  { name: 'Isaiah Grant', weight: 171, sex: 'M', ability: 3.0 },
+  { name: 'Owen Walsh', weight: 176, sex: 'M', ability: 3.5 },
+  { name: 'Mateo Cruz', weight: 185, sex: 'M', ability: 2.5 },
+  { name: 'Darius Cole', weight: 192, sex: 'M', ability: 3.0 },
+  { name: 'Gavin Price', weight: 210, sex: 'M', ability: 2.5 },
+  { name: 'Trevor Hayes', weight: 245, sex: 'M', ability: 4.0 },
+  { name: 'Maya Patel', weight: 112, sex: 'F', ability: 2.0 },
+  { name: 'Chloe Kim', weight: 116, sex: 'F', ability: 2.5 },
+  { name: 'Elena Diaz', weight: 125, sex: 'F', ability: 3.0 },
+  { name: 'Hannah Okafor', weight: 128, sex: 'F', ability: 3.5 },
+  { name: 'Sofia Alvarez', weight: 131, sex: 'F', ability: 3.0 },
+  { name: 'Avery Simmons', weight: 138, sex: 'F', ability: 4.0 },
+  { name: 'Zoe Mercer', weight: 144, sex: 'F', ability: 4.5 },
+  { name: 'Brianna Novak', weight: 155, sex: 'F', ability: 2.5 },
+  { name: 'Jordan Kelly', weight: 162, sex: 'F', ability: 3.0 },
+];
+
+const DB_STORAGE_KEY = 'pe315_combatives_db_v6';
+const SESSION_STORAGE_KEY = 'pe315_combatives_session_v6';
+
+const MATCHMAKER_FNS = {
+  generateMatchups,
+  buildGr1Context,
+  buildGr2ScoreMap,
+  computeFinalGradeRow,
+};
+
+function createRoundState(label) {
+  return {
+    label, matchups: [], byes: [],
+    audit: { issues: [], highCount: 0, warningCount: 0, infoCount: 0, actionableCount: 0, needsFirstLastFix: false },
+    preferredDoubleMenId: null, preferredDoubleWomenId: null, undoStack: [],
+    sheetGr: label, sheetDate: new Date().toISOString().slice(0, 10), sheetGo: 'A', sheetFilter: 'ALL',
+  };
+}
+
+let db = null;
+let currentUser = null;
+let lastAdminResult = null;
+
+const state = {
+  activeTab: 'roster',
+  context: {
+    ownerUserId: null,
+    ownerDisplayName: '',
+    year: 2026,
+    goSelect: 'A',
+    goCustom: '',
+    sectionSelect: 'M1',
+    sectionCustom: '',
+    inspectingExternal: false,
+  },
+  roster: [],
+  gr1: createRoundState('GR 1'),
+  gr2: createRoundState('GR 2'),
+  gr1BoutScores: {},
+  gr2BoutScores: {},
+  finalGradeOverrides: {},
+  fgCourseTitle: 'AY 2026-2027 PE 315 Grade Calculations',
+  fgGoSection: 'GO A / Sec M1',
+  profile: 'balanced',
+  oddMode: 'double',
+  divFilter: 'ALL',
+  learning: createLearningState(),
+  learningDetailsOpen: false,
+  swapSelection: null,
+  dragSource: null,
+  sheetCourse: 'PE 315',
+  sheetInstructor: '',
+  sheetSection: 'M1',
+  sheetShowAbility: false,
+  searchQuery: '',
+  rosterSexFilter: 'ALL',
+};
+
+function currentRoundKey() { return state.activeTab.startsWith('gr2') ? 'gr2' : 'gr1'; }
+function currentRound() { return state[currentRoundKey()]; }
+function getGr1Context() { return buildGr1Context(state.gr1.matchups, state.gr1BoutScores); }
+function getGr2ScoreMap() { return buildGr2ScoreMap(state.gr2.matchups, state.gr2BoutScores); }
+function getFinalGradeRows() {
+  const gr1Ctx = getGr1Context();
+  const gr2Map = getGr2ScoreMap();
+  return state.roster.map((student) =>
+    computeFinalGradeRow(
+      student,
+      gr1Ctx.bestBreakdown[student.id] || null,
+      gr2Map.bestBreakdown[student.id] || null,
+      state.finalGradeOverrides[student.id] || {}
+    )
+  );
+}
+
+function activeGoValue() { return formatGoValue(state.context.goSelect, state.context.goCustom); }
+function activeSectionValue() { return formatSectionValue(state.context.sectionSelect, state.context.sectionCustom); }
+function currentSectionKey() {
+  const ownerId = state.context.ownerUserId || currentUser?.id || 'anon';
+  return buildSectionKey(ownerId, state.context.year, activeGoValue(), activeSectionValue());
+}
+
+const IS_OMARCHY_NATIVE = Boolean(typeof window !== 'undefined' && window.__OMARCHY_NATIVE__);
+let _nativePersistTimer = null;
+
+function persistDb() {
+  try { localStorage.setItem(DB_STORAGE_KEY, JSON.stringify(db)); } catch (_) {}
+  if (IS_OMARCHY_NATIVE && db) {
+    clearTimeout(_nativePersistTimer);
+    _nativePersistTimer = setTimeout(() => {
+      fetch('/api/db', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(db),
+      }).catch(() => {});
+    }, 150);
+  }
+}
+
+async function loadOrCreateDb() {
+  if (IS_OMARCHY_NATIVE) {
+    try {
+      const resp = await fetch('/api/db', { cache: 'no-store' });
+      if (resp.ok) {
+        const parsed = await resp.json();
+        if (parsed && Array.isArray(parsed.users) && parsed.sections && typeof parsed.sections === 'object') {
+          db = parsed;
+          if (!db.userPrefs) db.userPrefs = {};
+          try { localStorage.setItem(DB_STORAGE_KEY, JSON.stringify(db)); } catch (_) {}
+          return;
+        }
+      }
+    } catch (_) {}
+  }
+  try {
+    const raw = localStorage.getItem(DB_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.users) && parsed.sections && typeof parsed.sections === 'object') {
+        db = parsed;
+        if (!db.userPrefs) db.userPrefs = {};
+        if (IS_OMARCHY_NATIVE) persistDb();
+        return;
+      }
+    }
+  } catch (_) {}
+  db = createSeededDatabase(MATCHMAKER_FNS, new Date());
+  persistDb();
+}
+
+function applyOmarchyThemePayload(payload) {
+  if (!payload || !payload.cssVars) return;
+  const root = document.documentElement;
+  Object.entries(payload.cssVars).forEach(([k, v]) => {
+    if (k.startsWith('--') && typeof v === 'string' && v) root.style.setProperty(k, v);
+  });
+  if (payload.mode === 'dark' || payload.mode === 'light') {
+    root.style.colorScheme = payload.mode;
+  }
+  const badge = document.getElementById('omarchy-theme-badge');
+  if (badge && payload.themeName) {
+    badge.textContent = `Omarchy: ${payload.themeName}`;
+    badge.classList.remove('hidden');
+  }
+}
+
+function connectOmarchyThemeStream() {
+  if (!IS_OMARCHY_NATIVE) return;
+  fetch('/api/theme', { cache: 'no-store' })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((data) => { if (data) applyOmarchyThemePayload(data); })
+    .catch(() => {});
+  if (typeof EventSource !== 'undefined') {
+    try {
+      const es = new EventSource('/api/theme/stream');
+      es.onmessage = (ev) => {
+        try { applyOmarchyThemePayload(JSON.parse(ev.data)); } catch (_) {}
+      };
+    } catch (_) {}
+  }
+}
+
+function saveState() {
+  if (!db || !currentUser) return;
+  const goVal = activeGoValue();
+  const secVal = activeSectionValue();
+  const ownerId = state.context.ownerUserId || currentUser.id;
+  const ownerName = state.context.ownerDisplayName || currentUser.displayName;
+  const key = buildSectionKey(ownerId, state.context.year, goVal, secVal);
+
+  const shouldSaveSection = state.roster.length > 0 || Boolean(db.sections[key]);
+  if (shouldSaveSection) {
+    db.sections[key] = {
+      key,
+      ownerUserId: ownerId,
+      ownerDisplayName: state.sheetInstructor || ownerName,
+      year: Number(state.context.year) || 2026,
+      go: goVal,
+      goSelect: state.context.goSelect,
+      goCustom: state.context.goCustom,
+      section: secVal,
+      sectionSelect: state.context.sectionSelect,
+      sectionCustom: state.context.sectionCustom,
+      roster: state.roster,
+      gr1Matchups: state.gr1.matchups,
+      gr1Byes: state.gr1.byes,
+      gr1Date: state.gr1.sheetDate,
+      gr1BoutScores: state.gr1BoutScores,
+      gr2Matchups: state.gr2.matchups,
+      gr2Byes: state.gr2.byes,
+      gr2Date: state.gr2.sheetDate,
+      gr2BoutScores: state.gr2BoutScores,
+      finalGradeOverrides: state.finalGradeOverrides,
+      fgCourseTitle: state.fgCourseTitle,
+      fgGoSection: state.fgGoSection,
+      profile: state.profile,
+      oddMode: state.oddMode,
+      sheetCourse: state.sheetCourse,
+      sheetShowAbility: state.sheetShowAbility,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  if (!db.userPrefs[currentUser.id]) db.userPrefs[currentUser.id] = {};
+  db.userPrefs[currentUser.id].learning = state.learning;
+  if (!state.context.inspectingExternal) {
+    db.userPrefs[currentUser.id].lastContext = {
+      year: state.context.year,
+      goSelect: state.context.goSelect,
+      goCustom: state.context.goCustom,
+      sectionSelect: state.context.sectionSelect,
+      sectionCustom: state.context.sectionCustom,
+    };
+  }
+  persistDb();
+  const statusEl = document.getElementById('ctx-save-status');
+  if (statusEl) statusEl.textContent = `Saved · ${state.context.year} · Go ${goVal} · ${secVal}`;
+  renderSavedSectionsDropdown();
+}
+
+function loadContextSection(sectionRecord = null) {
+  const goVal = activeGoValue();
+  const secVal = activeSectionValue();
+  const yr = Number(state.context.year) || 2026;
+  const ownerName = state.context.ownerDisplayName || currentUser?.displayName || '';
+  const rec = sectionRecord || db.sections[currentSectionKey()] || null;
+
+  state.gr1 = createRoundState('GR 1');
+  state.gr2 = createRoundState('GR 2');
+  state.gr1.sheetGo = goVal;
+  state.gr2.sheetGo = goVal;
+  state.swapSelection = null;
+  state.dragSource = null;
+
+  if (rec) {
+    state.roster = Array.isArray(rec.roster) ? JSON.parse(JSON.stringify(rec.roster)) : [];
+    state.gr1.matchups = Array.isArray(rec.gr1Matchups) ? JSON.parse(JSON.stringify(rec.gr1Matchups)) : [];
+    state.gr1.byes = Array.isArray(rec.gr1Byes) ? JSON.parse(JSON.stringify(rec.gr1Byes)) : [];
+    state.gr1.sheetDate = rec.gr1Date || state.gr1.sheetDate;
+    state.gr1BoutScores = rec.gr1BoutScores ? JSON.parse(JSON.stringify(rec.gr1BoutScores)) : {};
+    state.gr2.matchups = Array.isArray(rec.gr2Matchups) ? JSON.parse(JSON.stringify(rec.gr2Matchups)) : [];
+    state.gr2.byes = Array.isArray(rec.gr2Byes) ? JSON.parse(JSON.stringify(rec.gr2Byes)) : [];
+    state.gr2.sheetDate = rec.gr2Date || state.gr2.sheetDate;
+    state.gr2BoutScores = rec.gr2BoutScores ? JSON.parse(JSON.stringify(rec.gr2BoutScores)) : {};
+    state.finalGradeOverrides = rec.finalGradeOverrides ? JSON.parse(JSON.stringify(rec.finalGradeOverrides)) : {};
+    state.fgCourseTitle = rec.fgCourseTitle || `AY ${yr}-${yr + 1} PE 315 Grade Calculations`;
+    state.fgGoSection = rec.fgGoSection || `GO ${goVal} / Sec ${secVal}`;
+    state.profile = rec.profile && NORM_PROFILES[rec.profile] ? rec.profile : 'balanced';
+    state.oddMode = rec.oddMode === 'bye' ? 'bye' : 'double';
+    state.sheetCourse = rec.sheetCourse || 'PE 315';
+    state.sheetInstructor = rec.ownerDisplayName || ownerName;
+    state.sheetSection = secVal;
+    state.sheetShowAbility = Boolean(rec.sheetShowAbility);
+    if (state.gr1.matchups.length > 0) refreshRoundAudit('gr1');
+    if (state.gr2.matchups.length > 0) refreshRoundAudit('gr2');
+  } else {
+    state.roster = [];
+    state.gr1BoutScores = {};
+    state.gr2BoutScores = {};
+    state.finalGradeOverrides = {};
+    state.fgCourseTitle = `AY ${yr}-${yr + 1} PE 315 Grade Calculations`;
+    state.fgGoSection = `GO ${goVal} / Sec ${secVal}`;
+    state.sheetCourse = 'PE 315';
+    state.sheetInstructor = ownerName;
+    state.sheetSection = secVal;
+  }
+
+  syncContextBarUI();
+  updateHeaderCounts();
+}
+
+function escHtml(str) { return String(str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
+function formatSexLabel(sex) { return sex === 'M' ? 'Male' : 'Female'; }
+function formatDivisionLabel(sex) { return sex === 'M' ? "Men's Division" : "Women's Division"; }
+function formatWeight(wt) { const n = Number(wt); return Number.isInteger(n) ? `${n} lbs` : `${n.toFixed(1)} lbs`; }
+function formatWeightShort(wt) { const n = Number(wt); return Number.isInteger(n) ? `${n}` : `${n.toFixed(1)}`; }
+
+function showToast(message) {
+  const banner = document.getElementById('toast-banner');
+  document.getElementById('toast-text').textContent = message;
+  banner.classList.remove('hidden');
+  clearTimeout(showToast._timer);
+  showToast._timer = setTimeout(() => banner.classList.add('hidden'), 6000);
+}
+
+function switchTab(tabName) {
+  if (tabName === 'admin' && (!currentUser || !isAdminRole(currentUser.role))) {
+    showToast('Admin Analytics is restricted to Course Directors and Area Coordinators.');
+    tabName = 'roster';
+  }
+  state.activeTab = tabName;
+  state.swapSelection = null;
+  document.getElementById('panel-roster').classList.toggle('hidden', tabName !== 'roster');
+  document.getElementById('panel-review').classList.toggle('hidden', tabName !== 'gr1-review' && tabName !== 'gr2-review');
+  document.getElementById('panel-gr1-scores').classList.toggle('hidden', tabName !== 'gr1-scores');
+  document.getElementById('panel-sheets').classList.toggle('hidden', tabName !== 'gr1-sheets' && tabName !== 'gr2-sheets');
+  document.getElementById('panel-gr2-scores').classList.toggle('hidden', tabName !== 'gr2-scores');
+  document.getElementById('panel-final-grades').classList.toggle('hidden', tabName !== 'final-grades');
+  document.getElementById('panel-admin').classList.toggle('hidden', tabName !== 'admin');
+
+  document.querySelectorAll('.tab-btn').forEach((btn) => {
+    const active = btn.dataset.tab === tabName;
+    btn.classList.toggle('bg-[var(--primary)]', active);
+    btn.classList.toggle('text-[var(--primary-foreground)]', active);
+    btn.classList.toggle('text-[var(--muted-foreground)]', !active);
+    btn.classList.toggle('hover:bg-[var(--secondary)]', !active);
+    const badge = btn.querySelector('span');
+    if (badge) { badge.classList.toggle('bg-[var(--background)]', !active); badge.classList.toggle('text-[var(--foreground)]', !active); badge.classList.toggle('bg-black/20', active); }
+  });
+
+  if (tabName === 'roster') renderRoster();
+  else if (tabName === 'gr1-review' || tabName === 'gr2-review') renderReviewPanel();
+  else if (tabName === 'gr1-scores') renderScoresPanel();
+  else if (tabName === 'gr1-sheets' || tabName === 'gr2-sheets') renderSheetsPanel();
+  else if (tabName === 'gr2-scores') renderGr2ScoresPanel();
+  else if (tabName === 'final-grades') renderFinalGradesPanel();
+  else if (tabName === 'admin') renderAdminPanel();
+}
+
+function updateHeaderCounts() {
+  const active = state.roster.filter((s) => s.active !== false);
+  const ctx = getGr1Context();
+  const map2 = getGr2ScoreMap();
+  const fgRows = getFinalGradeRows();
+  const scoredActive = active.filter((s) => ctx.officialScores[s.id] !== undefined).length;
+  const scored2 = active.filter((s) => map2.officialScores[s.id] !== undefined).length;
+  const gradedFinal = fgRows.filter((r) => r.finalRounded !== null).length;
+
+  document.getElementById('stat-active').textContent = active.length;
+  document.getElementById('stat-men').textContent = active.filter((s) => s.sex === 'M').length;
+  document.getElementById('stat-women').textContent = active.filter((s) => s.sex === 'F').length;
+  document.getElementById('tab-count-roster').textContent = state.roster.length;
+  document.getElementById('tab-count-gr1-review').textContent = state.gr1.matchups.length;
+  document.getElementById('tab-count-gr1-sheets').textContent = state.gr1.matchups.filter((m) => m.approved).length;
+  document.getElementById('tab-count-gr1-scores').textContent = `${scoredActive}/${active.length}`;
+  document.getElementById('tab-count-gr2-review').textContent = state.gr2.matchups.length;
+  document.getElementById('tab-count-gr2-sheets').textContent = state.gr2.matchups.filter((m) => m.approved).length;
+  document.getElementById('tab-count-gr2-scores').textContent = `${scored2}/${active.length}`;
+  document.getElementById('tab-count-final-grades').textContent = `${gradedFinal}/${state.roster.length}`;
+  const adminCountEl = document.getElementById('tab-count-admin');
+  if (adminCountEl && db) adminCountEl.textContent = Object.keys(db.sections || {}).length;
+  const learnPill = document.getElementById('header-learning-pill');
+  if (state.learning.editCount > 0) { learnPill.classList.remove('hidden'); document.getElementById('header-learning-text').textContent = `Learned from ${state.learning.editCount} edit${state.learning.editCount === 1 ? '' : 's'}`; }
+  else learnPill.classList.add('hidden');
+}
+
+function renderRoster() {
+  updateHeaderCounts();
+  const ctx = getGr1Context(), tbody = document.getElementById('roster-tbody'), empty = document.getElementById('roster-empty');
+  const q = state.searchQuery.trim().toLowerCase();
+  const filtered = state.roster.filter((s) => (state.rosterSexFilter === 'ALL' || s.sex === state.rosterSexFilter) && (!q || s.name.toLowerCase().includes(q)));
+  filtered.sort((a, b) => (a.sex === b.sex ? a.weight - b.weight : a.sex === 'M' ? -1 : 1));
+  if (state.roster.length === 0) { tbody.innerHTML = ''; empty.classList.remove('hidden'); return; }
+  empty.classList.add('hidden');
+  if (filtered.length === 0) { tbody.innerHTML = `<tr><td colspan="7" class="py-6 text-center text-xs text-[var(--muted-foreground)]">No students match the current filter.</td></tr>`; return; }
+
+  tbody.innerHTML = filtered.map((s) => {
+    const isActive = s.active !== false, gr1Score = ctx.officialScores[s.id];
+    const abilityOptions = [1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5].map((v) => `<option value="${v}" ${Number(s.ability) === v ? 'selected' : ''}>${v.toFixed(1)}</option>`).join('');
+    return `
+      <tr class="${isActive ? '' : 'opacity-50'} hover:bg-[var(--background)]/60 transition">
+        <td class="py-2.5 px-3"><input type="checkbox" data-toggle-id="${escHtml(s.id)}" ${isActive ? 'checked' : ''} class="accent-[var(--primary)] w-4 h-4 cursor-pointer" /></td>
+        <td class="py-2.5 px-3 font-medium text-[var(--foreground)]">${escHtml(s.name)}</td>
+        <td class="py-2.5 px-3"><span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)]">${s.sex === 'M' ? 'Male (M)' : 'Female (F)'}</span></td>
+        <td class="py-2.5 px-3 font-mono tabular-nums text-[var(--foreground)]">${formatWeight(s.weight)}</td>
+        <td class="py-2.5 px-3"><select data-ability-id="${escHtml(s.id)}" class="px-2 py-1 rounded text-xs font-mono tabular-nums bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)] cursor-pointer">${abilityOptions}</select></td>
+        <td class="py-2.5 px-3 font-mono tabular-nums text-xs">${gr1Score !== undefined ? `<strong>${gr1Score}</strong> (${getLetterGrade(gr1Score)})` : '<span class="text-[var(--muted-foreground)]">—</span>'}</td>
+        <td class="py-2.5 px-3 text-right whitespace-nowrap space-x-2"><button type="button" data-edit-id="${escHtml(s.id)}" class="text-xs text-[var(--link)] hover:underline cursor-pointer">Edit</button><button type="button" data-delete-id="${escHtml(s.id)}" class="text-xs text-[var(--error)] hover:underline cursor-pointer">Remove</button></td>
+      </tr>`;
+  }).join('');
+}
+
+function resetStudentForm() {
+  document.getElementById('edit-student-id').value = ''; document.getElementById('input-name').value = '';
+  document.getElementById('input-weight').value = ''; document.getElementById('input-sex').value = 'M'; document.getElementById('input-ability').value = '3';
+  document.getElementById('form-title').textContent = 'Add Student'; document.getElementById('btn-submit-student').textContent = 'Add to Roster'; document.getElementById('btn-cancel-edit').classList.add('hidden');
+}
+
+function startEditStudent(id) {
+  const s = state.roster.find((x) => x.id === id); if (!s) return;
+  document.getElementById('edit-student-id').value = s.id; document.getElementById('input-name').value = s.name;
+  document.getElementById('input-weight').value = s.weight; document.getElementById('input-sex').value = s.sex; document.getElementById('input-ability').value = String(normalizeAbility(s.ability));
+  document.getElementById('form-title').textContent = 'Edit Student'; document.getElementById('btn-submit-student').textContent = 'Save Changes'; document.getElementById('btn-cancel-edit').classList.remove('hidden'); document.getElementById('input-name').focus();
+}
+
+function refreshRoundAudit(roundKey) {
+  const rnd = state[roundKey], gr2Ctx = roundKey === 'gr2' ? getGr1Context() : null;
+  rnd.matchups.forEach((m, idx) => { m.matchNumber = idx + 1; m.evaluation = evaluateMatchup(m.fighterA, m.fighterB, state.profile, state.learning, gr2Ctx); });
+  const counts = new Map();
+  rnd.matchups.forEach((m) => { counts.set(m.fighterA.id, (counts.get(m.fighterA.id) || 0) + 1); counts.set(m.fighterB.id, (counts.get(m.fighterB.id) || 0) + 1); });
+  const seen = new Set();
+  rnd.matchups.forEach((m) => {
+    const dfId = counts.get(m.fighterA.id) === 2 ? m.fighterA.id : counts.get(m.fighterB.id) === 2 ? m.fighterB.id : null;
+    m.doubleFighterId = dfId;
+    if (dfId) { if (!seen.has(dfId)) { seen.add(dfId); m.doubleSlot = 'first'; } else m.doubleSlot = 'last'; } else m.doubleSlot = null;
+  });
+  rnd.audit = auditMatchups(rnd.matchups, rnd.byes, state.profile, gr2Ctx);
+  updateHeaderCounts();
+}
+
+function rebuildRound(roundKey, switchAfter = false) {
+  const rnd = state[roundKey], gr2Ctx = roundKey === 'gr2' ? getGr1Context() : null;
+  state.swapSelection = null; state.dragSource = null; rnd.undoStack = [];
+  const result = generateMatchups(state.roster, {
+    profile: state.profile, oddMode: state.oddMode, learningState: state.learning, gr2Context: gr2Ctx,
+    preferredDoubleMenId: rnd.preferredDoubleMenId, preferredDoubleWomenId: rnd.preferredDoubleWomenId,
+  });
+  rnd.matchups = result.matchups; rnd.byes = result.byes; rnd.audit = result.audit;
+  saveState(); updateHeaderCounts();
+  if (switchAfter) switchTab(roundKey === 'gr2' ? 'gr2-review' : 'gr1-review');
+  else {
+    if (state.activeTab === 'gr1-review' || state.activeTab === 'gr2-review') renderReviewPanel();
+    if (state.activeTab === 'gr1-sheets' || state.activeTab === 'gr2-sheets') renderSheetsPanel();
+  }
+}
+
+function executeSwap(srcIdx, srcSide, dstIdx, dstSide) {
+  if (srcIdx === dstIdx && srcSide === dstSide) return;
+  const rKey = currentRoundKey(), rnd = state[rKey];
+  const srcMatch = rnd.matchups[srcIdx], dstMatch = rnd.matchups[dstIdx];
+  if (!srcMatch || !dstMatch) return;
+  const srcAthlete = srcMatch[srcSide], dstAthlete = dstMatch[dstSide];
+  if (srcAthlete.sex !== dstAthlete.sex) return showToast('Blocked: Men and women can never be matched or swapped across divisions.');
+  const srcOther = srcSide === 'fighterA' ? srcMatch.fighterB : srcMatch.fighterA;
+  const dstOther = dstSide === 'fighterA' ? dstMatch.fighterB : dstMatch.fighterA;
+  if (srcIdx !== dstIdx && (srcOther.id === dstAthlete.id || dstOther.id === srcAthlete.id)) return showToast('Blocked: A student cannot fight themselves.');
+
+  rnd.undoStack.push({ matchups: rnd.matchups.map((m) => ({ ...m })), learning: JSON.parse(JSON.stringify(state.learning)) });
+  if (rnd.undoStack.length > 15) rnd.undoStack.shift();
+
+  const beforePairs = srcIdx === dstIdx ? [[srcMatch.fighterA, srcMatch.fighterB]] : [[srcMatch.fighterA, srcMatch.fighterB], [dstMatch.fighterA, dstMatch.fighterB]];
+  srcMatch[srcSide] = dstAthlete; dstMatch[dstSide] = srcAthlete;
+  srcMatch.approved = false; srcMatch.modified = true; dstMatch.approved = false; dstMatch.modified = true;
+  const afterPairs = srcIdx === dstIdx ? [[srcMatch.fighterA, srcMatch.fighterB]] : [[srcMatch.fighterA, srcMatch.fighterB], [dstMatch.fighterA, dstMatch.fighterB]];
+
+  let learnedMsg = '';
+  if (srcIdx !== dstIdx) learnedMsg = recordSwapLearning(state.learning, beforePairs, afterPairs, rKey === 'gr2' ? getGr1Context().officialScores : null);
+  state.swapSelection = null;
+  refreshRoundAudit(rKey); saveState(); renderReviewPanel();
+  showToast(srcIdx !== dstIdx ? `Swapped ${srcAthlete.name} & ${dstAthlete.name}. ${learnedMsg}` : `Swapped BLUE / GRAY sides for Fight #${srcIdx + 1}.`);
+}
+
+function undoLastSwap() {
+  const rKey = currentRoundKey(), rnd = state[rKey]; if (rnd.undoStack.length === 0) return;
+  const snap = rnd.undoStack.pop();
+  rnd.matchups = snap.matchups; state.learning = snap.learning; state.swapSelection = null;
+  refreshRoundAudit(rKey); saveState(); renderReviewPanel();
+  showToast('Undid last manual change and restored previous learning state.');
+}
+
+function renderIssuesPanel(rnd, rKey) {
+  const panel = document.getElementById('issues-panel'), badge = document.getElementById('issues-badge'), list = document.getElementById('issues-list');
+  const fixBtn = document.getElementById('btn-fix-first-last'), dfControls = document.getElementById('double-fighter-controls');
+  if (rnd.matchups.length === 0 && rnd.byes.length === 0) { panel.classList.add('hidden'); return; }
+  panel.classList.remove('hidden');
+
+  const { issues, highCount, warningCount, actionableCount, needsFirstLastFix } = rnd.audit;
+  fixBtn.classList.toggle('hidden', !needsFirstLastFix);
+  if (highCount > 0) { badge.textContent = `${actionableCount} Flagged Issue${actionableCount === 1 ? '' : 's'} (${highCount} High)`; badge.className = 'text-xs font-semibold px-2.5 py-0.5 rounded-full border border-[var(--error)] text-[var(--error)] bg-[var(--background)]'; }
+  else if (warningCount > 0) { badge.textContent = `${warningCount} Warning${warningCount === 1 ? '' : 's'} to Review`; badge.className = 'text-xs font-semibold px-2.5 py-0.5 rounded-full border border-[var(--warning)] text-[var(--warning)] bg-[var(--background)]'; }
+  else { badge.textContent = 'All Matchups Clear'; badge.className = 'text-xs font-semibold px-2.5 py-0.5 rounded-full border border-[var(--success)] text-[var(--success)] bg-[var(--background)]'; }
+
+  list.innerHTML = issues.length === 0
+    ? `<div class="text-xs text-[var(--muted-foreground)]">No flags detected. Ready for approval.</div>`
+    : issues.map((iss) => {
+        const sevLabel = iss.severity === 'high' ? 'FLAG' : iss.severity === 'warning' ? 'WARN' : 'INFO';
+        const sevClass = iss.severity === 'high' ? 'text-[var(--error)] border-[var(--error)]' : iss.severity === 'warning' ? 'text-[var(--warning)] border-[var(--warning)]' : 'text-[var(--foreground)] border-[var(--border)]';
+        const jumpBtn = iss.matchIdx !== null ? `<button type="button" data-jump-bout="${iss.matchIdx}" class="text-xs text-[var(--link)] hover:underline shrink-0 cursor-pointer">Jump to Fight #${iss.boutNumber}</button>` : '';
+        return `<div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs"><div class="flex items-start sm:items-center gap-2 min-w-0"><span class="px-1.5 py-0.5 rounded border text-[11px] font-bold font-mono shrink-0 ${sevClass}">${sevLabel}</span><span class="text-[var(--foreground)]">${escHtml(iss.message)}</span></div>${jumpBtn}</div>`;
+      }).join('');
+
+  const selectors = [];
+  const buildDfPicker = (sex, label, pool) => {
+    if (state.oddMode !== 'double' || pool.length < 3 || pool.length % 2 === 0) return;
+    const currentDf = rnd.matchups.find((m) => m.sex === sex && m.doubleFighterId);
+    const currentId = currentDf ? currentDf.doubleFighterId : '';
+    const options = pool.slice().sort((a, b) => a.weight - b.weight).map((s) => `<option value="${escHtml(s.id)}" ${s.id === currentId ? 'selected' : ''}>${escHtml(s.name)} (${formatWeight(s.weight)}, Skill ${s.ability.toFixed(1)})</option>`).join('');
+    selectors.push(`<label class="inline-flex flex-wrap items-center gap-2 text-[var(--muted-foreground)]"><span>${label} ${rnd.label} Double-Fighter (First &amp; Last):</span><select data-change-double-sex="${sex}" class="px-2 py-1 rounded bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)] text-xs cursor-pointer">${options}</select></label>`);
+  };
+  buildDfPicker('M', "Men's", state.roster.filter((s) => s.active !== false && s.sex === 'M'));
+  buildDfPicker('F', "Women's", state.roster.filter((s) => s.active !== false && s.sex === 'F'));
+  if (selectors.length > 0) { dfControls.innerHTML = selectors.join(''); dfControls.classList.remove('hidden'); } else dfControls.classList.add('hidden');
+}
+
+function renderLearningPanel() {
+  const summary = summarizeLearning(state.learning);
+  document.getElementById('learning-count-badge').textContent = `${summary.editCount} edit${summary.editCount === 1 ? '' : 's'} learned`;
+  document.getElementById('toggle-learning-enabled').checked = summary.enabled;
+  const summaryLine = document.getElementById('learning-summary-line');
+  if (summary.editCount === 0) summaryLine.textContent = 'No manual changes yet. Drag students between matchups and the software will adapt its weight, ability, and GR 1 score priorities.';
+  else {
+    const parts = [...summary.insights];
+    if (summary.preferredPairs.length > 0) parts.push(`${summary.preferredPairs.length} preferred pair(s)`);
+    if (summary.avoidedPairs.length > 0) parts.push(`${summary.avoidedPairs.length} avoided pair(s)`);
+    summaryLine.textContent = parts.length > 0 ? parts.join(' · ') : `Adapted from ${summary.editCount} instructor edit(s).`;
+  }
+  const details = document.getElementById('learning-details');
+  details.classList.toggle('hidden', !state.learningDetailsOpen);
+  if (state.learningDetailsOpen) {
+    const ls = state.learning;
+    details.innerHTML = `
+      <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 font-mono tabular-nums">
+        <div class="p-2 rounded bg-[var(--background)] border border-[var(--border)]"><div class="text-[var(--muted-foreground)]">Weight</div><div class="font-bold text-[var(--foreground)]">${ls.weightMult.toFixed(2)}&times;</div></div>
+        <div class="p-2 rounded bg-[var(--background)] border border-[var(--border)]"><div class="text-[var(--muted-foreground)]">Ability</div><div class="font-bold text-[var(--foreground)]">${ls.abilityMult.toFixed(2)}&times;</div></div>
+        <div class="p-2 rounded bg-[var(--background)] border border-[var(--border)]"><div class="text-[var(--muted-foreground)]">GR 1 Score</div><div class="font-bold text-[var(--foreground)]">${(ls.scoreMult || 1).toFixed(2)}&times;</div></div>
+        <div class="p-2 rounded bg-[var(--background)] border border-[var(--border)]"><div class="text-[var(--muted-foreground)]">Mismatch Guard</div><div class="font-bold text-[var(--foreground)]">${ls.doubleDisadvantageMult.toFixed(2)}&times;</div></div>
+        <div class="p-2 rounded bg-[var(--background)] border border-[var(--border)]"><div class="text-[var(--muted-foreground)]">Skill-Offset</div><div class="font-bold text-[var(--foreground)]">${ls.skillOffsetMult.toFixed(2)}&times;</div></div>
+      </div>
+      ${summary.preferredPairs.length > 0 ? `<div><strong class="text-[var(--foreground)]">Preferred pairs:</strong> <span class="text-[var(--muted-foreground)]">${escHtml(summary.preferredPairs.slice(0, 6).join(', '))}</span></div>` : ''}
+      ${summary.avoidedPairs.length > 0 ? `<div><strong class="text-[var(--foreground)]">Avoided pairs:</strong> <span class="text-[var(--muted-foreground)]">${escHtml(summary.avoidedPairs.slice(0, 6).join(', '))}</span></div>` : ''}
+      ${summary.recentHistory.length > 0 ? `<div class="space-y-1"><div class="font-semibold text-[var(--foreground)]">Recent Learned Adjustments</div>${summary.recentHistory.map((h) => `<div class="text-[var(--muted-foreground)]">&bull; ${escHtml(h.summary)}</div>`).join('')}</div>` : ''}`;
+  }
+}
+
+function renderReviewPanel() {
+  const rKey = currentRoundKey(), rnd = state[rKey], isGr2 = rKey === 'gr2', gr1Ctx = isGr2 ? getGr1Context() : null;
+  const profile = NORM_PROFILES[state.profile] || NORM_PROFILES.balanced;
+
+  document.getElementById('review-round-heading').textContent = isGr2 ? 'GR 2 Matchup Review & Approval' : 'GR 1 Matchup Review & Approval';
+  document.getElementById('review-round-subtitle').textContent = isGr2
+    ? 'Built from weight, sex, ability, GR 1 scores, rematch avoidance, double-fighter rotation, and learned preferences.'
+    : 'Initial matchups built from weight, sex, ability, grappling norms, and learned preferences.';
+  document.getElementById('btn-rebuild-round').textContent = isGr2 ? 'Regenerate GR 2' : 'Regenerate GR 1';
+  document.getElementById('review-round-actions').innerHTML = isGr2
+    ? `<button type="button" id="btn-jump-scores-from-gr2" class="px-3 py-1.5 rounded-md text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer">&larr; Edit GR 1 Scores</button>`
+    : `<button type="button" id="btn-jump-scores-from-gr1" class="px-3 py-1.5 rounded-md text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer">Go to GR 1 Scores &rarr;</button>`;
+  document.getElementById('btn-jump-scores-from-gr2')?.addEventListener('click', () => switchTab('gr1-scores'));
+  document.getElementById('btn-jump-scores-from-gr1')?.addEventListener('click', () => switchTab('gr1-scores'));
+
+  document.getElementById('norm-description').textContent = profile.description;
+  document.getElementById('select-norm').value = state.profile;
+  document.getElementById('select-odd-mode').value = state.oddMode;
+  renderIssuesPanel(rnd, rKey); renderLearningPanel();
+
+  const approvalBar = document.getElementById('approval-bar'), toolbar = document.getElementById('matchup-toolbar');
+  const container = document.getElementById('matchups-container'), empty = document.getElementById('matchups-empty');
+  const byesContainer = document.getElementById('byes-container'), byesList = document.getElementById('byes-list'), swapBanner = document.getElementById('swap-active-banner');
+
+  if (state.swapSelection) { swapBanner.classList.remove('hidden'); document.getElementById('swap-active-text').textContent = `Selected ${state.swapSelection.athlete.name}: click another ${formatSexLabel(state.swapSelection.athlete.sex)} slot to swap.`; }
+  else swapBanner.classList.add('hidden');
+
+  document.querySelectorAll('.div-filter-btn').forEach((btn) => {
+    const active = btn.dataset.divFilter === state.divFilter;
+    btn.classList.toggle('bg-[var(--primary)]', active); btn.classList.toggle('text-[var(--primary-foreground)]', active);
+    btn.classList.toggle('bg-[var(--card)]', !active); btn.classList.toggle('text-[var(--foreground)]', !active);
+  });
+
+  if (rnd.matchups.length === 0 && rnd.byes.length === 0) {
+    approvalBar.classList.add('hidden'); toolbar.classList.add('hidden'); container.innerHTML = ''; byesContainer.classList.add('hidden'); empty.classList.remove('hidden');
+    document.getElementById('matchups-empty-title').textContent = isGr2 ? 'GR 2 matchups not built yet' : 'No GR 1 matchups built yet';
+    document.getElementById('matchups-empty-sub').textContent = isGr2 ? 'Enter GR 1 scores on Tab 4 (or click below to build GR 2).' : 'Add students on the Roster tab, then build matchups.';
+    return;
+  }
+
+  empty.classList.add('hidden'); approvalBar.classList.remove('hidden'); toolbar.classList.remove('hidden');
+  const total = rnd.matchups.length, approvedCount = rnd.matchups.filter((m) => m.approved).length;
+  document.getElementById('btn-undo-edit').disabled = rnd.undoStack.length === 0;
+  document.getElementById('btn-unapprove-all').classList.toggle('hidden', approvedCount === 0);
+
+  const approveAllBtn = document.getElementById('btn-approve-all');
+  if (total > 0 && approvedCount === total) {
+    document.getElementById('approval-status-title').textContent = `All ${total} ${rnd.label} Matchups Approved — Ready for PE 315 ${rnd.label} Sheets`;
+    approveAllBtn.textContent = `Open ${rnd.label} Sheets →`;
+  } else {
+    document.getElementById('approval-status-title').textContent = `${rnd.label} Approval: ${approvedCount} of ${total} Approved`;
+    approveAllBtn.textContent = rnd.audit.actionableCount > 0 ? `Approve All (${rnd.audit.actionableCount} Flagged) & Open ${rnd.label} Sheets` : `Approve All & Open ${rnd.label} Sheets`;
+  }
+
+  const avgWt = total ? (rnd.matchups.reduce((s, x) => s + x.evaluation.weightDiff, 0) / total).toFixed(1) : '0';
+  const avgPct = total ? (rnd.matchups.reduce((s, x) => s + x.evaluation.weightPct, 0) / total).toFixed(1) : '0';
+  const avgAb = total ? (rnd.matchups.reduce((s, x) => s + x.evaluation.abilityDiff, 0) / total).toFixed(2) : '0.0';
+  const scorePairs = rnd.matchups.filter((x) => x.evaluation.scoreDiff !== null);
+  const scoreStat = isGr2 && scorePairs.length ? ` · Avg Δ GR 1: ${(scorePairs.reduce((s, x) => s + x.evaluation.scoreDiff, 0) / scorePairs.length).toFixed(1)} pts` : '';
+  document.getElementById('matchup-inline-stats').textContent = `Avg Δ Wt: ${avgWt} lbs (${avgPct}%) · Avg Δ Skill: ${avgAb}${scoreStat}`;
+
+  const visible = rnd.matchups.map((m, idx) => ({ m, idx })).filter(({ m }) => state.divFilter === 'ALL' || m.sex === state.divFilter);
+  container.innerHTML = visible.length
+    ? visible.map(({ m, idx }) => {
+        const ev = m.evaluation, hasHigh = ev.flags.some((f) => f.severity === 'high'), hasWarn = ev.flags.some((f) => f.severity === 'warning');
+        const ratingStyle = hasHigh ? 'text-[var(--error)] border-[var(--error)] bg-[var(--background)]' : hasWarn ? 'text-[var(--warning)] border-[var(--warning)] bg-[var(--background)]' : 'text-[var(--success)] border-[var(--border)] bg-[var(--background)]';
+        const ratingText = hasHigh ? 'Flagged' : hasWarn ? 'Watch' : 'Clear';
+        const cardBorder = m.approved ? 'border-[var(--success)]' : hasHigh ? 'border-[var(--error)]' : 'border-[var(--border)]';
+
+        const renderSlot = (fighter, side, cornerLabel) => {
+          const isSelected = state.swapSelection && state.swapSelection.matchIdx === idx && state.swapSelection.side === side;
+          const isWrongSex = state.swapSelection && state.swapSelection.athlete.sex !== fighter.sex;
+          const isDouble = m.doubleFighterId === fighter.id, gr1Sc = isGr2 && gr1Ctx ? gr1Ctx.officialScores[fighter.id] : undefined;
+          const stateCls = isSelected ? 'border-[var(--primary)] ring-2 ring-[var(--primary)]' : isWrongSex ? 'opacity-40 cursor-not-allowed border-[var(--border)]' : 'border-[var(--border)] hover:border-[var(--primary)]';
+          return `
+            <div class="fighter-slot flex-1 rounded-lg border bg-[var(--background)] p-3 transition ${stateCls}" draggable="true" data-slot-match="${idx}" data-slot-side="${side}" data-slot-sex="${fighter.sex}">
+              <div class="flex items-center justify-between gap-2"><span class="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--muted-foreground)]"><span class="font-mono tracking-tighter opacity-70">&#8942;&#8942;</span>${cornerLabel}${isDouble ? `<span class="px-1.5 py-0.5 rounded bg-[var(--secondary)] text-[var(--foreground)] font-semibold text-[11px]">2&times; Fighter</span>` : ''}</span><span class="text-xs font-mono tabular-nums text-[var(--muted-foreground)]">Skill ${fighter.ability.toFixed(1)}</span></div>
+              <div class="text-sm font-semibold text-[var(--foreground)] mt-1 truncate">${escHtml(fighter.name)}</div>
+              <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-1 text-xs font-mono tabular-nums text-[var(--muted-foreground)]"><span class="text-[var(--foreground)] font-medium">${formatWeight(fighter.weight)}</span><span>&middot;</span><span>${formatSexLabel(fighter.sex)}</span>${isGr2 ? `<span>&middot;</span><span class="${gr1Sc !== undefined ? 'text-[var(--foreground)] font-semibold' : 'text-[var(--warning)]'}">GR 1: ${gr1Sc !== undefined ? `${gr1Sc} (${getLetterGrade(gr1Sc)})` : 'Missing'}</span>` : ''}</div>
+            </div>`;
+        };
+
+        const doubleBanner = m.doubleFighterId ? `<span class="text-xs font-semibold px-2 py-0.5 rounded bg-[var(--secondary)] text-[var(--foreground)] border border-[var(--border)]">${m.doubleSlot === 'first' ? 'FIRST BOUT' : 'LAST BOUT'} &middot; Fights Twice (Keeps Highest Score)</span>` : '';
+        const rematchPill = ev.isRematch ? `<span class="text-xs font-semibold px-2 py-0.5 rounded border border-[var(--error)] text-[var(--error)]">GR 1 REMATCH</span>` : '';
+        const scoreGapTxt = isGr2 && ev.scoreDiff !== null ? ` &middot; &Delta; GR 1: ${ev.scoreDiff} pts` : '';
+
+        return `
+          <div id="bout-card-${idx}" class="bg-[var(--card)] border ${cardBorder} rounded-xl p-3.5 sm:p-4 space-y-3 transition">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-2"><span class="text-xs font-bold font-mono tabular-nums px-2 py-0.5 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)]">FIGHT #${m.matchNumber}</span><span class="text-xs font-medium text-[var(--foreground)]">${formatDivisionLabel(m.sex)}</span>${doubleBanner}${rematchPill}${m.modified && !m.approved ? `<span class="text-xs px-2 py-0.5 rounded bg-[var(--background)] border border-[var(--border)] text-[var(--muted-foreground)]">Edited</span>` : ''}</div>
+              <div class="flex flex-wrap items-center gap-2"><span class="text-xs font-mono tabular-nums text-[var(--muted-foreground)]">&Delta; ${ev.weightDiff} lbs (${ev.weightPct}%) &middot; &Delta; Skill ${ev.abilityDiff.toFixed(1)}${scoreGapTxt}</span><span class="text-xs font-semibold px-2 py-0.5 rounded border ${ratingStyle}">${ratingText}</span><button type="button" data-approve-idx="${idx}" class="px-2.5 py-1 rounded-md text-xs font-semibold border transition cursor-pointer ${m.approved ? 'bg-[var(--success)] text-white border-[var(--success)]' : 'bg-[var(--secondary)] text-[var(--secondary-foreground)] border-[var(--border)] hover:border-[var(--primary)]'}">${m.approved ? 'Approved ✓' : 'Approve'}</button></div>
+            </div>
+            <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">${renderSlot(m.fighterA, 'fighterA', 'BLUE Corner')}<div class="text-center text-xs font-bold text-[var(--muted-foreground)] px-1">VS</div>${renderSlot(m.fighterB, 'fighterB', 'GRAY Corner')}</div>
+            <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--muted-foreground)] pt-1.5 border-t border-[var(--border)]"><span class="${hasHigh ? 'text-[var(--error)] font-medium' : hasWarn ? 'text-[var(--warning)]' : ''}">${escHtml(ev.notes.join(' · '))}</span><div class="flex items-center gap-2"><button type="button" data-move-bout="${idx}" data-move-dir="-1" ${idx === 0 ? 'disabled' : ''} class="px-1.5 py-0.5 rounded border border-[var(--border)] bg-[var(--background)] disabled:opacity-30 cursor-pointer">&uarr;</button><button type="button" data-move-bout="${idx}" data-move-dir="1" ${idx === rnd.matchups.length - 1 ? 'disabled' : ''} class="px-1.5 py-0.5 rounded border border-[var(--border)] bg-[var(--background)] disabled:opacity-30 cursor-pointer">&darr;</button></div></div>
+          </div>`;
+      }).join('')
+    : `<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl py-8 text-center text-xs text-[var(--muted-foreground)]">No matchups in this division filter.</div>`;
+
+  const visibleByes = rnd.byes.filter((b) => state.divFilter === 'ALL' || b.sex === state.divFilter);
+  if (visibleByes.length > 0) {
+    byesContainer.classList.remove('hidden');
+    byesList.innerHTML = visibleByes.map((b) => `<div class="px-3 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] text-xs flex items-center gap-2"><span class="font-semibold text-[var(--foreground)]">${escHtml(b.name)}</span><span class="text-[var(--muted-foreground)] font-mono">${formatWeight(b.weight)} &middot; ${formatSexLabel(b.sex)} &middot; Skill ${b.ability.toFixed(1)}</span></div>`).join('');
+  } else byesContainer.classList.add('hidden');
+}
+
+function renderScoresPanel() {
+  updateHeaderCounts();
+  const container = document.getElementById('scores-bouts-container'), officialPanel = document.getElementById('scores-official-panel'), officialTbody = document.getElementById('scores-official-tbody');
+  const ctx = getGr1Context(), active = state.roster.filter((s) => s.active !== false);
+  const scoredValues = active.map((s) => ctx.officialScores[s.id]).filter((v) => v !== undefined);
+  document.getElementById('sc-sum-count').textContent = `${scoredValues.length} / ${active.length}`;
+  if (scoredValues.length > 0) {
+    const avg = (scoredValues.reduce((a, b) => a + b, 0) / scoredValues.length).toFixed(1);
+    document.getElementById('sc-sum-avg').textContent = `${avg} (${getLetterGrade(Number(avg))})`;
+    document.getElementById('sc-sum-range').textContent = `${Math.max(...scoredValues)} / ${Math.min(...scoredValues)}`;
+  } else { document.getElementById('sc-sum-avg').textContent = '—'; document.getElementById('sc-sum-range').textContent = '—'; }
+  const dfNames = Array.from(ctx.priorDoubleFighterIds).map((id) => state.roster.find((s) => s.id === id)?.name).filter(Boolean);
+  document.getElementById('sc-sum-double').textContent = dfNames.length > 0 ? `${dfNames.join(', ')} — highest kept` : 'No double-fighter in GR 1';
+
+  if (state.gr1.matchups.length === 0) { container.innerHTML = `<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl py-10 text-center text-xs text-[var(--muted-foreground)]">Build GR 1 matchups first.</div>`; officialPanel.classList.add('hidden'); return; }
+
+  container.innerHTML = state.gr1.matchups.map((m) => {
+    const sc = state.gr1BoutScores[m.id] || {};
+    const renderFighterInput = (f, sideKey, colorLabel) => {
+      const gVal = sc[`grap${sideKey}`] ?? '', hVal = sc[`hop${sideKey}`] ?? '', tVal = sc[`score${sideKey}`] ?? '', isDf = m.doubleFighterId === f.id;
+      return `
+        <div class="flex-1 rounded-lg border border-[var(--border)] bg-[var(--background)] p-3 space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <div class="min-w-0"><span class="text-xs font-bold text-[var(--muted-foreground)]">${colorLabel}</span>${isDf ? `<span class="ml-1.5 text-[11px] font-semibold px-1.5 py-0.5 rounded bg-[var(--secondary)] text-[var(--foreground)]">2&times; (${m.doubleSlot === 'first' ? '1st' : 'Last'})</span>` : ''}<div class="text-sm font-semibold text-[var(--foreground)] truncate">${escHtml(f.name)}</div><div class="text-xs font-mono text-[var(--muted-foreground)]">${formatWeight(f.weight)} &middot; ${formatSexLabel(f.sex)} &middot; Skill ${f.ability.toFixed(1)}</div></div>
+            <div class="text-right shrink-0"><div class="text-[11px] text-[var(--muted-foreground)] uppercase">Grade</div><div id="grade-${escHtml(m.id)}-${sideKey}" class="text-base font-extrabold font-mono text-[var(--foreground)]">${getLetterGrade(tVal)}</div></div>
+          </div>
+          <div class="grid grid-cols-3 gap-2 pt-1.5 border-t border-[var(--border)]">
+            <label class="block"><span class="block text-[11px] text-[var(--muted-foreground)]">Grappling (0–80)</span><input type="number" min="0" max="80" step="5" value="${escHtml(gVal)}" placeholder="—" data-score-bout="${escHtml(m.id)}" data-score-field="grap${sideKey}" data-score-side="${sideKey}" class="w-full mt-0.5 px-2 py-1 rounded text-xs font-mono bg-[var(--card)] text-[var(--foreground)] border border-[var(--border)]" /></label>
+            <label class="block"><span class="block text-[11px] text-[var(--muted-foreground)]">Hr of Power (0–20)</span><input type="number" min="0" max="20" step="1" value="${escHtml(hVal)}" placeholder="—" data-score-bout="${escHtml(m.id)}" data-score-field="hop${sideKey}" data-score-side="${sideKey}" class="w-full mt-0.5 px-2 py-1 rounded text-xs font-mono bg-[var(--card)] text-[var(--foreground)] border border-[var(--border)]" /></label>
+            <label class="block"><span class="block text-[11px] font-semibold text-[var(--foreground)]">Total (0–100)</span><input type="number" min="0" max="100" step="1" value="${escHtml(tVal)}" placeholder="0–100" data-score-bout="${escHtml(m.id)}" data-score-field="score${sideKey}" data-score-side="${sideKey}" class="w-full mt-0.5 px-2 py-1 rounded text-xs font-mono font-bold bg-[var(--card)] text-[var(--foreground)] border border-[var(--primary)]" /></label>
+          </div>
+        </div>`;
+    };
+    return `<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5 space-y-2.5"><div class="flex flex-wrap items-center justify-between gap-2"><div class="flex items-center gap-2"><span class="text-xs font-bold font-mono px-2 py-0.5 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)]">GR 1 FIGHT #${m.matchNumber}</span><span class="text-xs text-[var(--muted-foreground)]">${formatDivisionLabel(m.sex)}</span></div></div><div class="flex flex-col md:flex-row gap-2.5">${renderFighterInput(m.fighterA, 'A', 'BLUE Corner')}${renderFighterInput(m.fighterB, 'B', 'GRAY Corner')}</div></div>`;
+  }).join('');
+
+  officialPanel.classList.remove('hidden');
+  const sortedRoster = active.slice().sort((a, b) => (a.sex === b.sex ? (ctx.officialScores[b.id] ?? -1) - (ctx.officialScores[a.id] ?? -1) : a.sex === 'M' ? -1 : 1));
+  officialTbody.innerHTML = sortedRoster.map((s) => {
+    const allScores = ctx.allBoutScoresByAthlete[s.id] || [], offScore = ctx.officialScores[s.id], isDf = ctx.priorDoubleFighterIds.has(s.id);
+    return `<tr><td class="py-2 px-3 font-medium text-[var(--foreground)]">${escHtml(s.name)} ${isDf ? '<span class="ml-1 text-[11px] px-1.5 py-0.5 rounded bg-[var(--secondary)]">2&times;</span>' : ''}</td><td class="py-2 px-3">${s.sex}</td><td class="py-2 px-3 font-mono">${formatWeight(s.weight)}</td><td class="py-2 px-3 font-mono">${s.ability.toFixed(1)}</td><td class="py-2 px-3 font-mono text-[var(--muted-foreground)]">${allScores.length ? allScores.join(', ') : '—'}</td><td class="py-2 px-3 font-mono font-bold text-[var(--foreground)]">${offScore !== undefined ? offScore : '—'}</td><td class="py-2 px-3 font-mono font-bold">${getLetterGrade(offScore)}</td></tr>`;
+  }).join('');
+}
+
+function buildPe315FighterTable(fighter, sideClass, colorLabel, isGr2, gr1ScoreVal, doubleNote = '') {
+  const nameVal = fighter ? escHtml(fighter.name) : '', weightVal = fighter ? formatWeightShort(fighter.weight) : '';
+  const isM = fighter && fighter.sex === 'M', isF = fighter && fighter.sex === 'F';
+  const col5Header = isGr2
+    ? `<td class="pe315-hdr-cell"><span class="pe315-hdr-sub-center hdr-lbl">GR 1 score</span><span class="pe315-gr1score-val">${gr1ScoreVal !== null && gr1ScoreVal !== undefined ? escHtml(String(gr1ScoreVal)) : ''}</span></td>`
+    : `<td class="pe315-hdr-cell tint-box">${fighter && state.sheetShowAbility ? `<span style="font-size:10px;font-weight:700;display:block;margin-top:12px;">${fighter.ability.toFixed(1)}</span>` : ''}</td>`;
+  const bottomRows = isGr2
+    ? `<tr><td class="banner-dark pe315-gr2-metric">Courage<br/>-10 to 10</td><td></td><td rowspan="2" class="label-mid pe315-gr2-max">Max<br/>20 pts.</td><td colspan="4" rowspan="2" class="pe315-comments-cell"><span style="text-decoration:underline;font-weight:700;">Comments:</span>${doubleNote ? `<span class="pe315-double-note">${escHtml(doubleNote)}</span>` : ''}</td></tr><tr><td class="banner-dark pe315-gr2-metric">App of Tech.<br/>-10 to 10</td><td></td></tr>`
+    : `<tr><td class="label-mid pe315-hop-hdr">Hour of Power<br/>Max 20 Points</td><td colspan="6" rowspan="2" class="pe315-comments-cell"><span style="text-decoration:underline;font-weight:700;">Comments:</span>${doubleNote ? `<span class="pe315-double-note">${escHtml(doubleNote)}</span>` : ''}</td></tr><tr><td class="pe315-hop-val"></td></tr>`;
+
+  return `
+    <table class="pe315-fighter-table ${sideClass}">
+      <colgroup><col class="pe315-col-1" /><col class="pe315-col-2" /><col class="pe315-col-3" /><col class="pe315-col-4" /><col class="pe315-col-5" /><col class="pe315-col-6" /><col class="pe315-col-7" /></colgroup>
+      <tbody>
+        <tr><td colspan="2" class="pe315-hdr-cell"><span class="pe315-hdr-sub hdr-lbl">Name (${colorLabel})</span><span class="pe315-fighter-name">${nameVal}</span></td><td class="pe315-hdr-cell" style="vertical-align:middle !important;"><div class="pe315-sex-stack hdr-lbl"><span class="pe315-sex-opt ${isM ? 'is-circled' : ''}">M</span><span class="pe315-sex-opt ${isF ? 'is-circled' : ''}">F</span></div></td><td class="pe315-hdr-cell"><span class="pe315-hdr-sub-center hdr-lbl">Weight</span><span class="pe315-weight-val">${weightVal}</span></td>${col5Header}<td class="pe315-hdr-cell"><span class="pe315-hdr-sub-center hdr-lbl">Total<br/>Score:</span></td><td class="pe315-hdr-cell"><span class="pe315-hdr-sub-center hdr-lbl">Grade:</span></td></tr>
+        <tr class="pe315-row-banner"><td style="font-weight:800;">GUARD</td><td colspan="4" class="banner-dark">I = 5 Points&nbsp;&nbsp;+ = 10 points</td><td class="label-mid">Sweep</td><td></td></tr>
+        <tr class="pe315-row-std"><td style="font-weight:800;">DOM.</td><td class="label-mid">Guard</td><td class="label-mid">Side Mt</td><td class="label-mid">Front Mt</td><td class="label-mid">Knee Mt</td><td class="label-mid">Pass</td><td></td></tr>
+        <tr class="pe315-row-std"><td class="label-mid">Armbar</td><td></td><td class="pe315-black-cell"></td><td></td><td></td><td class="label-mid">Side Mt</td><td></td></tr>
+        <tr class="pe315-row-std"><td class="label-mid">Americana</td><td class="pe315-black-cell"></td><td></td><td></td><td class="pe315-black-cell"></td><td class="label-mid">Knee Mt.</td><td></td></tr>
+        <tr class="pe315-row-std"><td class="label-mid">Kimura</td><td></td><td></td><td class="pe315-black-cell"></td><td class="label-mid" style="text-decoration:underline;">REAR MT.</td><td class="label-mid">Front Mt.</td><td></td></tr>
+        <tr class="pe315-row-std"><td class="label-mid">Choke</td><td></td><td></td><td></td><td></td><td class="label-mid">Fig 4</td><td></td></tr>
+        <tr class="pe315-row-banner"><td colspan="5" class="banner-dark" style="font-style:italic;">Grappling- MAX 80 Points</td><td class="label-mid">Rear Mt.</td><td></td></tr>
+        <tr class="pe315-row-sustain"><td colspan="7" class="strip-light"><div class="pe315-sustain-flex"><span style="text-decoration:underline;">sustain/improve:</span><span>Aggression</span><span>Position</span><span>Transition</span><span>Submission</span></div></td></tr>
+        ${bottomRows}
+      </tbody>
+    </table>`;
+}
+
+function buildGradeScaleTable() {
+  const rows = [['90-100', 'A'], ['80-89', 'A-'], ['70-79', 'B+'], ['60-69', 'B'], ['40-59', 'B-'], ['30-39', 'C+'], ['20-29', 'C'], ['10-19', 'C-'], ['1-9', 'D'], ['0', 'F']];
+  return `<table class="pe315-grade-scale"><thead><tr><th colspan="2">Grade Scale:</th></tr></thead><tbody>${rows.map(([r, g]) => `<tr><td>${r}</td><td>${g}</td></tr>`).join('')}</tbody></table>`;
+}
+
+function buildPe315BoutBlock(matchup, grLabel, isGr2, gr1Scores) {
+  const fightNum = matchup ? String(matchup.matchNumber) : '', fighterA = matchup ? matchup.fighterA : null, fighterB = matchup ? matchup.fighterB : null;
+  const scA = isGr2 && fighterA && gr1Scores ? gr1Scores[fighterA.id] : null, scB = isGr2 && fighterB && gr1Scores ? gr1Scores[fighterB.id] : null;
+  let noteA = '', noteB = '';
+  if (matchup && matchup.doubleFighterId) {
+    const txt = `2x FIGHT (${matchup.doubleSlot === 'first' ? 'FIRST BOUT' : 'LAST BOUT'}) — Keeps highest score`;
+    if (fighterA && fighterA.id === matchup.doubleFighterId) noteA = txt;
+    if (fighterB && fighterB.id === matchup.doubleFighterId) noteB = txt;
+  }
+  return `<div class="pe315-bout-row"><div class="pe315-left-rail"><div class="pe315-fight-num-box"><div class="pe315-fight-num-label">FIGHT<br/>#</div><div class="pe315-fight-num-val">${escHtml(fightNum)}</div></div><div class="pe315-vertical-gr">${escHtml(grLabel)}</div></div><div class="pe315-main-grid">${buildPe315FighterTable(fighterA, 'side-blue', 'BLUE', isGr2, scA, noteA)}<div class="pe315-vs-col">VS</div>${buildPe315FighterTable(fighterB, 'side-gray', 'GRAY', isGr2, scB, noteB)}</div>${buildGradeScaleTable()}</div>`;
+}
+
+function formatDisplayDate(iso) {
+  if (!iso) return '';
+  const parts = iso.split('-'); if (parts.length !== 3) return iso;
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  return `${Number(parts[2])} ${months[Number(parts[1]) - 1] || parts[1]} ${parts[0]}`;
+}
+
+function buildPe315PagesMarkup(matchups, roundKey) {
+  const rnd = state[roundKey], isGr2 = roundKey === 'gr2', gr1Scores = isGr2 ? getGr1Context().officialScores : null;
+  const course = escHtml(state.sheetCourse || 'PE 315'), grLabel = rnd.sheetGr || (isGr2 ? 'GR 2' : 'GR 1');
+  const instructor = escHtml(state.sheetInstructor || ''), section = escHtml(state.sheetSection || ''), goVal = escHtml(rnd.sheetGo || ''), dateStr = escHtml(formatDisplayDate(rnd.sheetDate));
+  const gr2RubricHtml = isGr2
+    ? `<div class="pe315-gr2-rubric"><p><strong style="text-decoration:underline;">Courage:</strong> Actively works to improve position whether DP/NDP, attacks and defends submissions, refuses to yield despite position, discomfort or fear of failure.</p><p style="font-style:italic;">NOTE: Taps when appropriate/necessary for safety.</p><p><strong style="text-decoration:underline;">App of Tech:</strong> Demonstrates sound understanding of fundamental concepts as taught in class by attempting/executing movements and submissions in the proper situation/context with correct form and procedures.</p></div>`
+    : '';
+  const pages = [];
+  for (let i = 0; i < matchups.length; i += 2) {
+    pages.push(`<section class="pe315-page ${isGr2 ? 'is-gr2' : ''}"><div class="pe315-header"><div class="pe315-course">${course}</div><div class="pe315-meta"><span class="pe315-meta-field">INSTRUCTOR:<span class="pe315-meta-val" style="min-width:115px;">${instructor}</span></span><span class="pe315-meta-field">SECTION:<span class="pe315-meta-val" style="min-width:65px;">${section}</span></span><span class="pe315-meta-field">GO:<span class="pe315-meta-val" style="min-width:48px;">${goVal}</span></span><span class="pe315-meta-field">DATE:<span class="pe315-meta-val" style="min-width:90px;">${dateStr}</span></span></div><div class="pe315-gr-big">${escHtml(grLabel)}</div></div>${buildPe315BoutBlock(matchups[i], grLabel, isGr2, gr1Scores)}${buildPe315BoutBlock(matchups[i + 1] || null, grLabel, isGr2, gr1Scores)}${gr2RubricHtml}<div class="pe315-footer-warning">*FAILURE TO MEET THE INTENT OF THE GR, COMPLY W/ ROEs, COMPLY W/ INSTRUCTOR DIRECTIONS, &amp;/OR LOSS OF BEARING MAY<br/>RESULT IN A GRADE DEDUCTION &amp;/OR FAILING GRADE FOR THE GR &amp;/OR COURSE*</div><div class="pe315-footer-bottom"><span style="width:120px;"></span><span style="font-weight:700;">Page ${Math.floor(i / 2) + 1}</span><span style="width:120px;text-align:right;font-style:italic;font-size:8.5px;">${isGr2 ? 'last updated 5 Dec 2024' : 'Last update 5 Dec 2024'}</span></div></section>`);
+  }
+  return pages.join('');
+}
+
+function getApprovedSheetMatchups(roundKey) {
+  const rnd = state[roundKey];
+  return rnd.matchups.filter((m) => m.approved && (rnd.sheetFilter === 'ALL' || m.sex === rnd.sheetFilter));
+}
+
+function renderSheetsPanel() {
+  const rKey = currentRoundKey(), rnd = state[rKey], isGr2 = rKey === 'gr2';
+  document.getElementById('sheet-course').value = state.sheetCourse; document.getElementById('sheet-gr').value = rnd.sheetGr;
+  document.getElementById('sheet-instructor').value = state.sheetInstructor; document.getElementById('sheet-section').value = state.sheetSection;
+  document.getElementById('sheet-go').value = rnd.sheetGo; document.getElementById('sheet-date').value = rnd.sheetDate;
+  document.getElementById('sheet-filter').value = rnd.sheetFilter; document.getElementById('sheet-show-ability').checked = state.sheetShowAbility;
+  document.getElementById('sheet-ability-toggle-wrap').classList.toggle('hidden', isGr2);
+  const enterScoresBtn = document.getElementById('btn-go-enter-scores');
+  enterScoresBtn.classList.remove('hidden');
+  enterScoresBtn.textContent = isGr2 ? 'Enter GR 2 Scores →' : 'Enter GR 1 Scores →';
+
+  const gateBlocked = document.getElementById('sheets-gate-blocked'), gateMsg = document.getElementById('sheets-gate-message');
+  const partialBanner = document.getElementById('sheets-partial-banner'), controlsCard = document.getElementById('sheets-controls-card');
+  const preview = document.getElementById('sheets-preview-container'), printContainer = document.getElementById('print-only-container');
+  const totalApproved = rnd.matchups.filter((m) => m.approved).length, unapprovedCount = rnd.matchups.length - totalApproved;
+
+  if (totalApproved === 0) {
+    gateBlocked.classList.remove('hidden'); partialBanner.classList.add('hidden'); controlsCard.classList.add('hidden');
+    preview.innerHTML = ''; printContainer.innerHTML = '';
+    document.getElementById('sheets-gate-title').textContent = `Review & Approve ${rnd.label} Matchups Before Printing`;
+    gateMsg.textContent = rnd.matchups.length === 0 ? `Build ${rnd.label} matchups first.` : `${rnd.matchups.length} ${rnd.label} matchup(s) pending approval (${rnd.audit.actionableCount} flagged).`;
+    return;
+  }
+  gateBlocked.classList.add('hidden'); controlsCard.classList.remove('hidden');
+  if (unapprovedCount > 0) { partialBanner.classList.remove('hidden'); document.getElementById('sheets-partial-text').textContent = `Showing ${totalApproved} approved ${rnd.label} bout(s). ${unapprovedCount} unapproved bout(s) held back.`; }
+  else partialBanner.classList.add('hidden');
+  const list = getApprovedSheetMatchups(rKey);
+  document.getElementById('sheets-page-count').textContent = `${list.length} bout(s) → ${Math.ceil(list.length / 2)} landscape page(s)`;
+  if (list.length === 0) { preview.innerHTML = `<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl py-8 text-center text-xs text-[var(--muted-foreground)]">No approved matchups in this division filter.</div>`; printContainer.innerHTML = ''; return; }
+  const markup = buildPe315PagesMarkup(list, rKey);
+  preview.innerHTML = markup; printContainer.innerHTML = markup;
+}
+
+function downloadPrintableHtml() {
+  const rKey = currentRoundKey(), rnd = state[rKey], list = getApprovedSheetMatchups(rKey);
+  if (list.length === 0) return showToast(`Approve at least one ${rnd.label} matchup first.`);
+  const markup = buildPe315PagesMarkup(list, rKey), styleBlock = document.querySelector('style').innerHTML;
+  const htmlDoc = `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8" /><title>${escHtml(state.sheetCourse)} ${escHtml(rnd.sheetGr)} — Bout Sheets</title><style>body{margin:0;padding:18px;background:#e2e8f0;font-family:Calibri,"Segoe UI",Arial,sans-serif}.print-toolbar{width:10.5in;margin:0 auto 14px;display:flex;justify-content:space-between;align-items:center;background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:10px 16px;font-size:13px}.print-toolbar button{background:#0f172a;color:#fff;border:none;padding:8px 16px;border-radius:6px;font-weight:700;cursor:pointer;font-size:13px}.pages-wrap{display:flex;flex-direction:column;gap:22px}${styleBlock}@media print{.print-toolbar{display:none!important}.pages-wrap{gap:0!important}body{background:#fff!important;padding:0!important}}</style></head><body><div class="print-toolbar"><div><strong>${escHtml(state.sheetCourse)} ${escHtml(rnd.sheetGr)}</strong> &mdash; ${list.length} approved bout(s) across ${Math.ceil(list.length / 2)} landscape page(s)</div><button onclick="window.print()">Print Landscape / Save as PDF</button></div><div class="pages-wrap">${markup}</div></body></html>`;
+  const blob = new Blob([htmlDoc], { type: 'text/html;charset=utf-8' }), url = URL.createObjectURL(blob), a = document.createElement('a');
+  a.href = url; a.download = `${(state.sheetCourse || 'PE315').replace(/\s+/g, '-')}-${(rnd.sheetGr || rKey).replace(/\s+/g, '-')}-sheets.html`;
+  document.body.appendChild(a); a.click(); document.body.removeChild(a); URL.revokeObjectURL(url);
+  showToast(`Downloaded print-ready ${rnd.sheetGr} landscape sheets (.html).`);
+}
+
+function updateGr2ScoresSummaryOnly() {
+  const map2 = getGr2ScoreMap();
+  const active = state.roster.filter((s) => s.active !== false);
+  const vals = active.map((s) => map2.officialScores[s.id]).filter((v) => v !== undefined);
+  document.getElementById('sc2-sum-count').textContent = `${vals.length} / ${active.length}`;
+  if (vals.length > 0) {
+    const avg = (vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(1);
+    document.getElementById('sc2-sum-avg').textContent = `${avg} (${getLetterGrade(Number(avg))})`;
+    document.getElementById('sc2-sum-range').textContent = `${Math.max(...vals)} / ${Math.min(...vals)}`;
+  } else {
+    document.getElementById('sc2-sum-avg').textContent = '—';
+    document.getElementById('sc2-sum-range').textContent = '—';
+  }
+  const dfNames = [...map2.doubleFighterIds].map((id) => state.roster.find((s) => s.id === id)?.name).filter(Boolean);
+  document.getElementById('sc2-sum-double').textContent = dfNames.length ? `${dfNames.join(', ')} (keeps highest score)` : 'Keeps highest score';
+}
+
+function renderGr2ScoresPanel() {
+  updateHeaderCounts();
+  updateGr2ScoresSummaryOnly();
+  const container = document.getElementById('scores2-bouts-container');
+  const gr1Ctx = getGr1Context();
+
+  if (state.gr2.matchups.length === 0) {
+    container.innerHTML = `<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl py-10 px-4 text-center space-y-3"><p class="text-sm font-medium text-[var(--foreground)]">No GR 2 matchups built yet.</p><p class="text-xs text-[var(--muted-foreground)] max-w-md mx-auto">Enter GR 1 scores and build your GR 2 matchups first, then return here to enter GR 2 Grappling, Courage, and App of Tech scores.</p><div class="flex justify-center gap-2"><button type="button" id="btn-sc2-go-gr1-scores" class="px-3.5 py-2 rounded-md text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer">Go to GR 1 Scores</button><button type="button" id="btn-sc2-build-gr2" class="px-4 py-2 rounded-md text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer">Build GR 2 Matchups</button></div></div>`;
+    return;
+  }
+
+  container.innerHTML = state.gr2.matchups.map((m) => {
+    const sc = state.gr2BoutScores[m.id] || {};
+    const renderFighterInput = (f, sideKey, colorLabel) => {
+      const gVal = sc[`grap${sideKey}`] ?? '', cVal = sc[`courage${sideKey}`] ?? '', aVal = sc[`appTech${sideKey}`] ?? '';
+      const oVal = sc[`outcomes${sideKey}`] ?? '', tVal = sc[`score${sideKey}`] ?? '', grade = getLetterGrade(tVal);
+      const isDf = m.doubleFighterId === f.id, gr1Score = gr1Ctx.officialScores[f.id];
+      return `
+        <div class="flex-1 rounded-lg border border-[var(--border)] bg-[var(--background)] p-3 space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <div class="min-w-0">
+              <span class="text-xs font-bold text-[var(--muted-foreground)]">${colorLabel}</span>
+              ${isDf ? `<span class="ml-1.5 text-[11px] font-semibold px-1.5 py-0.5 rounded bg-[var(--secondary)] text-[var(--foreground)]">2&times; (${m.doubleSlot === 'first' ? '1st' : 'Last'})</span>` : ''}
+              ${gr1Score !== undefined ? `<span class="ml-1.5 text-[11px] font-mono px-1.5 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)]">GR 1: ${gr1Score}</span>` : ''}
+              <div class="text-sm font-semibold text-[var(--foreground)] truncate">${escHtml(f.name)}</div>
+              <div class="text-xs font-mono text-[var(--muted-foreground)]">${formatWeight(f.weight)} &middot; ${formatSexLabel(f.sex)} &middot; Skill ${f.ability.toFixed(1)}</div>
+            </div>
+            <div class="text-right shrink-0">
+              <div class="text-[11px] text-[var(--muted-foreground)] uppercase">Grade</div>
+              <div id="grade2-${escHtml(m.id)}-${sideKey}" class="text-base font-extrabold font-mono text-[var(--foreground)]">${grade}</div>
+            </div>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-1.5 border-t border-[var(--border)]">
+            <label class="block"><span class="block text-[11px] text-[var(--muted-foreground)]">Grappling (0–80)</span><input type="number" min="0" max="80" step="5" value="${escHtml(gVal)}" placeholder="—" data-score2-bout="${escHtml(m.id)}" data-score2-field="grap${sideKey}" data-score2-side="${sideKey}" class="w-full mt-0.5 px-2 py-1 rounded text-xs font-mono bg-[var(--card)] text-[var(--foreground)] border border-[var(--border)]" /></label>
+            <label class="block"><span class="block text-[11px] text-[var(--muted-foreground)]">Courage (-10..10)</span><input type="number" min="-10" max="10" step="1" value="${escHtml(cVal)}" placeholder="—" data-score2-bout="${escHtml(m.id)}" data-score2-field="courage${sideKey}" data-score2-side="${sideKey}" class="w-full mt-0.5 px-2 py-1 rounded text-xs font-mono bg-[var(--card)] text-[var(--foreground)] border border-[var(--border)]" /></label>
+            <label class="block"><span class="block text-[11px] text-[var(--muted-foreground)]">App Tech (-10..10)</span><input type="number" min="-10" max="10" step="1" value="${escHtml(aVal)}" placeholder="—" data-score2-bout="${escHtml(m.id)}" data-score2-field="appTech${sideKey}" data-score2-side="${sideKey}" class="w-full mt-0.5 px-2 py-1 rounded text-xs font-mono bg-[var(--card)] text-[var(--foreground)] border border-[var(--border)]" /></label>
+            <label class="block"><span class="block text-[11px] text-[var(--muted-foreground)]">Outcomes (&le;20)</span><input type="number" min="-20" max="20" step="1" value="${escHtml(oVal)}" placeholder="—" data-score2-bout="${escHtml(m.id)}" data-score2-field="outcomes${sideKey}" data-score2-side="${sideKey}" class="w-full mt-0.5 px-2 py-1 rounded text-xs font-mono bg-[var(--card)] text-[var(--foreground)] border border-[var(--border)]" /></label>
+            <label class="block col-span-2 sm:col-span-1"><span class="block text-[11px] font-semibold text-[var(--foreground)]">Total (0–100)</span><input type="number" min="0" max="100" step="1" value="${escHtml(tVal)}" placeholder="0–100" data-score2-bout="${escHtml(m.id)}" data-score2-field="score${sideKey}" data-score2-side="${sideKey}" class="w-full mt-0.5 px-2 py-1 rounded text-xs font-mono font-bold bg-[var(--card)] text-[var(--foreground)] border border-[var(--primary)]" /></label>
+          </div>
+        </div>`;
+    };
+    return `<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5 space-y-2.5"><div class="flex flex-wrap items-center justify-between gap-2"><div class="flex items-center gap-2"><span class="text-xs font-bold font-mono px-2 py-0.5 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)]">GR 2 FIGHT #${m.matchNumber}</span><span class="text-xs text-[var(--muted-foreground)]">${formatDivisionLabel(m.sex)}</span></div>${m.doubleFighterId ? `<span class="text-xs text-[var(--muted-foreground)]">${m.doubleSlot === 'first' ? 'First Bout' : 'Last Bout'} of double-fighter</span>` : ''}</div><div class="flex flex-col md:flex-row gap-2.5">${renderFighterInput(m.fighterA, 'A', 'BLUE Corner')}${renderFighterInput(m.fighterB, 'B', 'GRAY Corner')}</div></div>`;
+  }).join('');
+}
+
+function updateFinalGradesSummaryOnly(rows) {
+  const list = rows || getFinalGradeRows();
+  const finals = list.map((r) => r.finalRounded).filter((v) => v !== null && Number.isFinite(v));
+  document.getElementById('fg-stat-graded').textContent = `${finals.length} / ${list.length}`;
+  if (finals.length > 0) {
+    const sum = finals.reduce((a, b) => a + b, 0);
+    const mean = (sum / finals.length).toFixed(1);
+    document.getElementById('fg-stat-total').textContent = String(sum);
+    document.getElementById('fg-stat-mean').textContent = `${mean} (${pe315FinalLetterGrade(Math.round(Number(mean)))})`;
+    document.getElementById('fg-stat-range').textContent = `${Math.min(...finals)} – ${Math.max(...finals)}`;
+  } else {
+    document.getElementById('fg-stat-total').textContent = '—';
+    document.getElementById('fg-stat-mean').textContent = '—';
+    document.getElementById('fg-stat-range').textContent = '—';
+  }
+}
+
+function renderFinalGradesPanel() {
+  updateHeaderCounts();
+  document.getElementById('fg-course-title').value = state.fgCourseTitle || 'AY 2026-2027 PE 315 Grade Calculations';
+  document.getElementById('fg-instructor').value = state.sheetInstructor || '';
+  document.getElementById('fg-go-section').value = state.fgGoSection || (state.sheetSection ? `GO ${state.gr2.sheetGo || '2'} / Sec ${state.sheetSection}` : '');
+
+  const rows = getFinalGradeRows();
+  updateFinalGradesSummaryOnly(rows);
+  const tbody = document.getElementById('fg-tbody'), emptyEl = document.getElementById('fg-empty');
+  if (rows.length === 0) { tbody.innerHTML = ''; emptyEl.classList.remove('hidden'); return; }
+  emptyEl.classList.add('hidden');
+
+  const fmtNum = (v) => (v === null || v === undefined ? '—' : String(v));
+  const fmtPct = (v) => (v === null || v === undefined ? '—' : `${Number.isInteger(v) ? v : v.toFixed(1)}%`);
+  const inpCls = 'w-14 px-1.5 py-1 rounded text-xs font-mono text-center bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)]';
+
+  tbody.innerHTML = rows.map((r, idx) => `
+    <tr class="hover:bg-[var(--background)]/50 transition" data-fg-row="${escHtml(r.id)}">
+      <td class="py-2 px-2 text-center font-mono text-[var(--muted-foreground)]">${idx + 1}</td>
+      <td class="py-2 px-3"><div class="font-medium text-[var(--foreground)]">${escHtml(r.name)}</div><div class="text-[11px] font-mono text-[var(--muted-foreground)]">${r.sex} &middot; ${formatWeightShort(r.weight)} lbs</div></td>
+      <td class="py-2 px-1.5 text-center"><input type="number" min="0" max="15" step="0.5" value="${r.quizPts !== null ? escHtml(r.quizPts) : ''}" placeholder="0–15" data-fg-student="${escHtml(r.id)}" data-fg-field="quizPts" class="${inpCls}" /></td>
+      <td id="fg-d-${escHtml(r.id)}" class="py-2 px-2 text-center font-mono tabular-nums text-[var(--muted-foreground)]">${fmtPct(r.quizGrade)}</td>
+      <td class="py-2 px-1.5 text-center"><input type="number" min="0" max="20" step="10" value="${r.gr1Hop !== null ? escHtml(r.gr1Hop) : ''}" placeholder="—" data-fg-student="${escHtml(r.id)}" data-fg-field="gr1Hop" class="${inpCls}" /></td>
+      <td class="py-2 px-1.5 text-center"><input type="number" min="0" max="80" step="5" value="${r.gr1Grap !== null ? escHtml(r.gr1Grap) : ''}" placeholder="—" data-fg-student="${escHtml(r.id)}" data-fg-field="gr1Grap" class="${inpCls}" /></td>
+      <td id="fg-g-${escHtml(r.id)}" class="py-2 px-2 text-center font-mono tabular-nums font-medium">${fmtNum(r.gr1Total)}</td>
+      <td id="fg-h-${escHtml(r.id)}" class="py-2 px-2 text-center font-mono tabular-nums text-[var(--muted-foreground)]">${fmtNum(r.gr1Grade40)}</td>
+      <td class="py-2 px-1.5 text-center"><input type="number" min="-20" max="20" step="1" value="${r.gr2Outcomes !== null ? escHtml(r.gr2Outcomes) : ''}" placeholder="—" data-fg-student="${escHtml(r.id)}" data-fg-field="gr2Outcomes" class="${inpCls}" /></td>
+      <td class="py-2 px-1.5 text-center"><input type="number" min="0" max="80" step="5" value="${r.gr2Grap !== null ? escHtml(r.gr2Grap) : ''}" placeholder="—" data-fg-student="${escHtml(r.id)}" data-fg-field="gr2Grap" class="${inpCls}" /></td>
+      <td id="fg-k-${escHtml(r.id)}" class="py-2 px-2 text-center font-mono tabular-nums font-medium">${fmtNum(r.gr2Total)}</td>
+      <td id="fg-l-${escHtml(r.id)}" class="py-2 px-2 text-center font-mono tabular-nums text-[var(--muted-foreground)]">${fmtNum(r.gr2Grade50)}</td>
+      <td id="fg-m-${escHtml(r.id)}" class="py-2 px-2 text-center font-mono tabular-nums font-extrabold text-[var(--foreground)]">${fmtNum(r.finalRounded)}</td>
+      <td id="fg-o-${escHtml(r.id)}" class="py-2 px-2 text-center font-mono font-extrabold text-[var(--foreground)]">${escHtml(r.finalLetter)}</td>
+    </tr>`).join('');
+}
+
+function downloadFinalGradesXlsx() {
+  const rows = getFinalGradeRows();
+  if (rows.length === 0) return showToast('Add students to the roster before downloading the Excel gradebook.');
+  const courseTitle = state.fgCourseTitle || 'AY 2026-2027 PE 315 Grade Calculations';
+  const instructor = state.sheetInstructor || '';
+  const goSection = state.fgGoSection || (state.sheetSection ? `GO ${state.gr2.sheetGo || '2'} / Sec ${state.sheetSection}` : '');
+  const bytes = buildPe315GradebookXlsx(rows, { courseTitle, instructor, goSection });
+  const blob = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  const url = URL.createObjectURL(blob);
+  const slug = (goSection || state.sheetSection || 'PE315').replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 'PE315';
+  const filename = `PE_315_Final_Grades_${slug}_${new Date().toISOString().slice(0, 10)}.xlsx`;
+  const a = document.createElement('a'); a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); document.body.removeChild(a); URL.revokeObjectURL(url);
+  showToast(`Downloaded ${filename} with live PE 315 10-40-50 Excel formulas.`);
+}
+
+function populateSampleGr1Scores() {
+  state.gr1.matchups.forEach((m, idx) => {
+    const calc = (f, seed) => { const grap = Math.min(80, Math.max(15, Math.round((f.ability * 13 + ((seed * 17) % 25) - 5) / 5) * 5)); const hop = [20, 20, 20, 10][seed % 4]; return { grap, hop, total: Math.min(100, grap + hop) }; };
+    const a = calc(m.fighterA, idx + 3), b = calc(m.fighterB, idx + 9);
+    state.gr1BoutScores[m.id] = { grapA: a.grap, hopA: a.hop, scoreA: a.total, grapB: b.grap, hopB: b.hop, scoreB: b.total };
+  });
+}
+
+function populateSampleGr2Scores() {
+  state.gr2.matchups.forEach((m, idx) => {
+    const calc = (f, seed) => {
+      const grap = Math.min(80, Math.max(20, Math.round((f.ability * 14 + ((seed * 13) % 20) - 3) / 5) * 5));
+      const courage = Math.min(10, Math.max(-2, 5 + ((seed * 3) % 6)));
+      const appTech = Math.min(10, Math.max(0, 4 + ((seed * 5) % 7)));
+      const outcomes = Math.max(-20, Math.min(20, courage + appTech));
+      return { grap, courage, appTech, outcomes, total: Math.max(0, Math.min(100, Math.round(grap + outcomes))) };
+    };
+    const a = calc(m.fighterA, idx + 5), b = calc(m.fighterB, idx + 11);
+    state.gr2BoutScores[m.id] = { grapA: a.grap, courageA: a.courage, appTechA: a.appTech, outcomesA: a.outcomes, scoreA: a.total, grapB: b.grap, courageB: b.courage, appTechB: b.appTech, outcomesB: b.outcomes, scoreB: b.total };
+  });
+}
+
+function populateSampleQuizzes() {
+  state.roster.forEach((s, idx) => {
+    const q = Math.min(15, Math.max(10, 11 + ((idx * 3 + Math.round(s.ability)) % 5)));
+    if (!state.finalGradeOverrides[s.id]) state.finalGradeOverrides[s.id] = {};
+    state.finalGradeOverrides[s.id].quizPts = q;
+  });
+}
+
+function handleRosterImportText(rawText) {
+  const res = parseRosterText(rawText, { unit: document.getElementById('import-unit').value }), fb = document.getElementById('import-feedback'), lines = [];
+  if (res.students.length > 0) {
+    const replace = document.getElementById('import-replace').checked;
+    state.roster = replace ? res.students : [...state.roster, ...res.students];
+    if (replace) { state.gr1 = createRoundState('GR 1'); state.gr2 = createRoundState('GR 2'); state.gr1BoutScores = {}; state.gr2BoutScores = {}; state.finalGradeOverrides = {}; }
+    lines.push(`<div class="font-semibold text-[var(--success)]">Imported ${res.students.length} student(s).</div>`);
+  }
+  res.warnings.forEach((w) => lines.push(`<div class="text-[var(--warning)]">Note: ${escHtml(w)}</div>`));
+  res.errors.forEach((e) => lines.push(`<div class="text-[var(--error)]">Error: ${escHtml(e)}</div>`));
+  fb.innerHTML = lines.join(''); fb.classList.remove('hidden');
+  if (res.students.length > 0) { saveState(); renderRoster(); showToast(`Imported ${res.students.length} students into roster.`); }
+}
+
+function downloadCsv(filename, content) {
+  const blob = new Blob([content], { type: 'text/csv;charset=utf-8' }), url = URL.createObjectURL(blob), a = document.createElement('a');
+  a.href = url; a.download = filename; document.body.appendChild(a); a.click(); document.body.removeChild(a); URL.revokeObjectURL(url);
+}
+
+function wireEvents() {
+  document.querySelectorAll('.tab-btn').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
+  document.getElementById('toast-close').addEventListener('click', () => document.getElementById('toast-banner').classList.add('hidden'));
+  document.getElementById('btn-load-sample').addEventListener('click', () => {
+    state.roster = SAMPLE_ROSTER.map((s, idx) => ({ id: `sample_${idx + 1}`, ...s, active: true }));
+    state.gr1BoutScores = {}; state.gr2BoutScores = {}; state.finalGradeOverrides = {};
+    state.gr1.preferredDoubleMenId = null; state.gr1.preferredDoubleWomenId = null; state.gr2 = createRoundState('GR 2');
+    saveState(); renderRoster(); rebuildRound('gr1', true); showToast(`Loaded sample class (${state.roster.length} students) & built GR 1 matchups.`);
+  });
+  document.getElementById('btn-generate-top').addEventListener('click', () => rebuildRound('gr1', true));
+  document.getElementById('btn-rebuild-round').addEventListener('click', () => { const rKey = currentRoundKey(); rebuildRound(rKey, false); showToast(`Regenerated ${state[rKey].label} matchups.`); });
+  document.getElementById('btn-empty-build').addEventListener('click', () => rebuildRound(currentRoundKey(), false));
+
+  document.getElementById('student-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const editId = document.getElementById('edit-student-id').value, name = document.getElementById('input-name').value.trim();
+    const weight = normalizeWeight(document.getElementById('input-weight').value), sex = normalizeSex(document.getElementById('input-sex').value), ability = normalizeAbility(document.getElementById('input-ability').value);
+    if (!name || weight === null || !sex) return showToast('Please enter a valid name, weight, and sex.');
+    if (editId) { const t = state.roster.find((s) => s.id === editId); if (t) { t.name = name; t.weight = weight; t.sex = sex; t.ability = ability; } showToast(`Updated ${name}.`); }
+    else { state.roster.push({ id: `stu_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`, name, weight, sex, ability, active: true }); showToast(`Added ${name}.`); }
+    resetStudentForm(); saveState(); renderRoster();
+  });
+  document.getElementById('btn-cancel-edit').addEventListener('click', resetStudentForm);
+  document.getElementById('file-csv-input').addEventListener('change', (e) => {
+    const file = e.target.files && e.target.files[0]; if (!file) return;
+    const reader = new FileReader(); reader.onload = () => { handleRosterImportText(String(reader.result || '')); e.target.value = ''; }; reader.readAsText(file);
+  });
+  document.getElementById('btn-import-paste').addEventListener('click', () => handleRosterImportText(document.getElementById('paste-roster').value));
+  document.getElementById('btn-download-template').addEventListener('click', () => downloadCsv('combatives-roster-template.csv', 'Name,Weight,Sex,Ability\nJordan Alvarez,165,M,3.0\nElena Diaz,128,F,3.5\nChris Taylor,182,M,\nMaya Patel,115,F,2.0'));
+  document.getElementById('btn-export-csv').addEventListener('click', () => {
+    if (state.roster.length === 0) return showToast('Roster is empty.');
+    const ctx = getGr1Context();
+    downloadCsv('combatives-roster.csv', ['Name,Weight,Sex,Ability,GR1_Score', ...state.roster.map((s) => `"${s.name.replace(/"/g, '""')}",${s.weight},${s.sex},${s.ability.toFixed(1)},${ctx.officialScores[s.id] ?? ''}`)].join('\n'));
+  });
+  document.getElementById('btn-clear-roster').addEventListener('click', () => { state.roster = []; state.gr1 = createRoundState('GR 1'); state.gr2 = createRoundState('GR 2'); state.gr1BoutScores = {}; state.gr2BoutScores = {}; state.finalGradeOverrides = {}; resetStudentForm(); saveState(); renderRoster(); showToast('Cleared.'); });
+  document.getElementById('roster-search').addEventListener('input', (e) => { state.searchQuery = e.target.value; renderRoster(); });
+  document.getElementById('roster-filter-sex').addEventListener('change', (e) => { state.rosterSexFilter = e.target.value; renderRoster(); });
+  document.getElementById('roster-tbody').addEventListener('change', (e) => {
+    if (e.target.dataset.toggleId) { const s = state.roster.find((x) => x.id === e.target.dataset.toggleId); if (s) { s.active = e.target.checked; saveState(); renderRoster(); } }
+    else if (e.target.dataset.abilityId) { const s = state.roster.find((x) => x.id === e.target.dataset.abilityId); if (s) { s.ability = normalizeAbility(e.target.value); saveState(); } }
+  });
+  document.getElementById('roster-tbody').addEventListener('click', (e) => {
+    if (e.target.dataset.editId) startEditStudent(e.target.dataset.editId);
+    else if (e.target.dataset.deleteId) { state.roster = state.roster.filter((x) => x.id !== e.target.dataset.deleteId); saveState(); renderRoster(); }
+  });
+
+  document.getElementById('select-norm').addEventListener('change', (e) => { state.profile = e.target.value; rebuildRound(currentRoundKey(), false); });
+  document.getElementById('select-odd-mode').addEventListener('change', (e) => { state.oddMode = e.target.value; rebuildRound(currentRoundKey(), false); });
+  document.querySelectorAll('.div-filter-btn').forEach((btn) => btn.addEventListener('click', () => { state.divFilter = btn.dataset.divFilter; renderReviewPanel(); }));
+  document.getElementById('btn-cancel-swap').addEventListener('click', () => { state.swapSelection = null; renderReviewPanel(); });
+  document.getElementById('btn-undo-edit').addEventListener('click', undoLastSwap);
+
+  document.getElementById('issues-panel').addEventListener('click', (e) => {
+    const jumpBtn = e.target.closest('[data-jump-bout]');
+    if (jumpBtn) { const idx = Number(jumpBtn.dataset.jumpBout); state.divFilter = 'ALL'; renderReviewPanel(); const el = document.getElementById(`bout-card-${idx}`); if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); el.classList.remove('bout-highlight'); void el.offsetWidth; el.classList.add('bout-highlight'); } }
+  });
+  document.getElementById('btn-fix-first-last').addEventListener('click', () => {
+    const rKey = currentRoundKey(), rnd = state[rKey];
+    rnd.matchups = normalizeScheduleAndDoubleTags(rnd.matchups, state.profile, state.learning, rKey === 'gr2' ? getGr1Context() : null);
+    refreshRoundAudit(rKey); saveState(); renderReviewPanel(); showToast('Rescheduled double-fighter to First & Last bout.');
+  });
+  document.getElementById('double-fighter-controls').addEventListener('change', (e) => {
+    const sex = e.target.dataset.changeDoubleSex; if (!sex) return;
+    const rKey = currentRoundKey(), rnd = state[rKey], newId = e.target.value;
+    const oldDfMatch = rnd.matchups.find((m) => m.sex === sex && m.doubleFighterId);
+    const oldAthlete = oldDfMatch ? state.roster.find((s) => s.id === oldDfMatch.doubleFighterId) : null;
+    const newAthlete = state.roster.find((s) => s.id === newId);
+    if (sex === 'M') rnd.preferredDoubleMenId = newId; else rnd.preferredDoubleWomenId = newId;
+    if (newAthlete) { recordDoubleFighterPreference(state.learning, newAthlete, oldAthlete); rebuildRound(rKey, false); showToast(`Updated ${rnd.label} double-fighter to ${newAthlete.name}.`); }
+  });
+
+  document.getElementById('toggle-learning-enabled').addEventListener('change', (e) => { state.learning.enabled = e.target.checked; saveState(); renderLearningPanel(); });
+  document.getElementById('btn-toggle-learning-details').addEventListener('click', () => { state.learningDetailsOpen = !state.learningDetailsOpen; renderLearningPanel(); });
+  document.getElementById('btn-reset-learning').addEventListener('click', () => { state.learning = createLearningState(); state.gr1.preferredDoubleMenId = null; state.gr1.preferredDoubleWomenId = null; state.gr2.preferredDoubleMenId = null; state.gr2.preferredDoubleWomenId = null; saveState(); renderLearningPanel(); updateHeaderCounts(); showToast('Cleared learned preferences.'); });
+
+  document.getElementById('btn-approve-all').addEventListener('click', () => {
+    const rKey = currentRoundKey(), rnd = state[rKey]; rnd.matchups.forEach((m) => { m.approved = true; });
+    saveState(); updateHeaderCounts(); switchTab(rKey === 'gr2' ? 'gr2-sheets' : 'gr1-sheets');
+    showToast(`Approved all ${rnd.matchups.length} ${rnd.label} matchups.`);
+  });
+  document.getElementById('btn-unapprove-all').addEventListener('click', () => {
+    const rKey = currentRoundKey(), rnd = state[rKey]; rnd.matchups.forEach((m) => { m.approved = false; });
+    saveState(); updateHeaderCounts(); renderReviewPanel();
+  });
+  document.getElementById('btn-gate-go-review').addEventListener('click', () => switchTab(currentRoundKey() === 'gr2' ? 'gr2-review' : 'gr1-review'));
+  document.getElementById('btn-partial-go-review').addEventListener('click', () => switchTab(currentRoundKey() === 'gr2' ? 'gr2-review' : 'gr1-review'));
+  document.getElementById('btn-go-enter-scores').addEventListener('click', () => switchTab(currentRoundKey() === 'gr2' ? 'gr2-scores' : 'gr1-scores'));
+
+  const mContainer = document.getElementById('matchups-container');
+  mContainer.addEventListener('click', (e) => {
+    const rKey = currentRoundKey(), rnd = state[rKey];
+    const approveBtn = e.target.closest('[data-approve-idx]');
+    if (approveBtn) { const idx = Number(approveBtn.dataset.approveIdx); if (rnd.matchups[idx]) { rnd.matchups[idx].approved = !rnd.matchups[idx].approved; saveState(); updateHeaderCounts(); renderReviewPanel(); } return; }
+    const moveBtn = e.target.closest('[data-move-bout]');
+    if (moveBtn && !moveBtn.disabled) { const idx = Number(moveBtn.dataset.moveBout), targetIdx = idx + Number(moveBtn.dataset.moveDir); if (targetIdx >= 0 && targetIdx < rnd.matchups.length) { const tmp = rnd.matchups[idx]; rnd.matchups[idx] = rnd.matchups[targetIdx]; rnd.matchups[targetIdx] = tmp; refreshRoundAudit(rKey); saveState(); renderReviewPanel(); } return; }
+    const slot = e.target.closest('.fighter-slot');
+    if (slot) {
+      const idx = Number(slot.dataset.slotMatch), side = slot.dataset.slotSide, athlete = rnd.matchups[idx]?.[side]; if (!athlete) return;
+      if (!state.swapSelection) { state.swapSelection = { matchIdx: idx, side, athlete }; renderReviewPanel(); }
+      else if (state.swapSelection.matchIdx === idx && state.swapSelection.side === side) { state.swapSelection = null; renderReviewPanel(); }
+      else executeSwap(state.swapSelection.matchIdx, state.swapSelection.side, idx, side);
+    }
+  });
+  mContainer.addEventListener('dragstart', (e) => {
+    const slot = e.target.closest('.fighter-slot'); if (!slot) return;
+    const rnd = currentRound(), idx = Number(slot.dataset.slotMatch), side = slot.dataset.slotSide, athlete = rnd.matchups[idx]?.[side]; if (!athlete) return;
+    state.dragSource = { matchIdx: idx, side, athlete }; state.swapSelection = null;
+    slot.classList.add('is-dragging'); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', `${idx}:${side}`);
+    mContainer.querySelectorAll('.fighter-slot').forEach((el) => { if (el.dataset.slotSex !== athlete.sex) el.classList.add('drop-invalid'); });
+  });
+  mContainer.addEventListener('dragover', (e) => { const slot = e.target.closest('.fighter-slot'); if (!slot || !state.dragSource) return; if (slot.dataset.slotSex === state.dragSource.athlete.sex) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; slot.classList.add('drop-valid'); } });
+  mContainer.addEventListener('dragleave', (e) => { const slot = e.target.closest('.fighter-slot'); if (slot) slot.classList.remove('drop-valid'); });
+  mContainer.addEventListener('drop', (e) => { const slot = e.target.closest('.fighter-slot'); if (!slot || !state.dragSource) return; e.preventDefault(); slot.classList.remove('drop-valid'); const src = state.dragSource; state.dragSource = null; executeSwap(src.matchIdx, src.side, Number(slot.dataset.slotMatch), slot.dataset.slotSide); });
+  mContainer.addEventListener('dragend', () => { state.dragSource = null; mContainer.querySelectorAll('.fighter-slot').forEach((el) => el.classList.remove('is-dragging', 'drop-valid', 'drop-invalid')); });
+
+  document.getElementById('scores-bouts-container').addEventListener('input', (e) => {
+    const boutId = e.target.dataset.scoreBout, field = e.target.dataset.scoreField, side = e.target.dataset.scoreSide;
+    if (!boutId || !field) return;
+    if (!state.gr1BoutScores[boutId]) state.gr1BoutScores[boutId] = {};
+    const entry = state.gr1BoutScores[boutId], raw = e.target.value;
+    if (field.startsWith('grap') || field.startsWith('hop')) {
+      entry[field] = raw === '' ? '' : Number(raw);
+      if (entry[`grap${side}`] !== '' || entry[`hop${side}`] !== '') {
+        const sum = Math.min(100, Math.max(0, Math.round(Math.min(80, Number(entry[`grap${side}`] || 0)) + Number(entry[`hop${side}`] || 0))));
+        entry[`score${side}`] = sum;
+        const totalInput = document.querySelector(`input[data-score-bout="${CSS.escape(boutId)}"][data-score-field="score${side}"]`);
+        if (totalInput) totalInput.value = sum;
+      }
+    } else entry[field] = raw === '' ? '' : normalizeScore(raw);
+    const gradeEl = document.getElementById(`grade-${boutId}-${side}`);
+    if (gradeEl) gradeEl.textContent = getLetterGrade(entry[`score${side}`]);
+    saveState(); updateHeaderCounts();
+    const ctx = getGr1Context(), active = state.roster.filter((s) => s.active !== false);
+    const vals = active.map((s) => ctx.officialScores[s.id]).filter((v) => v !== undefined);
+    document.getElementById('sc-sum-count').textContent = `${vals.length} / ${active.length}`;
+    if (vals.length > 0) { const avg = (vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(1); document.getElementById('sc-sum-avg').textContent = `${avg} (${getLetterGrade(Number(avg))})`; document.getElementById('sc-sum-range').textContent = `${Math.max(...vals)} / ${Math.min(...vals)}`; }
+    const sortedRoster = active.slice().sort((a, b) => (a.sex === b.sex ? (ctx.officialScores[b.id] ?? -1) - (ctx.officialScores[a.id] ?? -1) : a.sex === 'M' ? -1 : 1));
+    document.getElementById('scores-official-tbody').innerHTML = sortedRoster.map((s) => {
+      const allScores = ctx.allBoutScoresByAthlete[s.id] || [], offScore = ctx.officialScores[s.id], isDf = ctx.priorDoubleFighterIds.has(s.id);
+      return `<tr><td class="py-2 px-3 font-medium text-[var(--foreground)]">${escHtml(s.name)} ${isDf ? '<span class="ml-1 text-[11px] px-1.5 py-0.5 rounded bg-[var(--secondary)]">2&times;</span>' : ''}</td><td class="py-2 px-3">${s.sex}</td><td class="py-2 px-3 font-mono">${formatWeight(s.weight)}</td><td class="py-2 px-3 font-mono">${s.ability.toFixed(1)}</td><td class="py-2 px-3 font-mono text-[var(--muted-foreground)]">${allScores.length ? allScores.join(', ') : '—'}</td><td class="py-2 px-3 font-mono font-bold text-[var(--foreground)]">${offScore !== undefined ? offScore : '—'}</td><td class="py-2 px-3 font-mono font-bold">${getLetterGrade(offScore)}</td></tr>`;
+    }).join('');
+  });
+
+  document.getElementById('btn-fill-sample-scores').addEventListener('click', () => {
+    if (state.gr1.matchups.length === 0) return showToast('Build GR 1 matchups first.');
+    populateSampleGr1Scores(); saveState(); renderScoresPanel(); showToast('Populated sample GR 1 scores. Ready to build GR 2!');
+  });
+  document.getElementById('btn-export-scores-csv').addEventListener('click', () => {
+    const ctx = getGr1Context();
+    downloadCsv('pe315-gr1-scores.csv', ['Name,Sex,Weight,Ability,Bout_Scores,Official_GR1_Score,Grade', ...state.roster.map((s) => `"${s.name.replace(/"/g, '""')}",${s.sex},${s.weight},${s.ability.toFixed(1)},"${(ctx.allBoutScoresByAthlete[s.id] || []).join('; ')}",${ctx.officialScores[s.id] ?? ''},${getLetterGrade(ctx.officialScores[s.id])}`)].join('\n'));
+  });
+  document.getElementById('btn-build-gr2-from-scores').addEventListener('click', () => { rebuildRound('gr2', true); showToast(`Built ${state.gr2.matchups.length} GR 2 matchups using GR 1 scores, weight, ability & rematch avoidance.`); });
+
+  // GR 2 Scores Events
+  const sc2Container = document.getElementById('scores2-bouts-container');
+  sc2Container.addEventListener('click', (e) => {
+    if (e.target.id === 'btn-sc2-go-gr1-scores') switchTab('gr1-scores');
+    else if (e.target.id === 'btn-sc2-build-gr2') rebuildRound('gr2', true);
+  });
+  sc2Container.addEventListener('input', (e) => {
+    const boutId = e.target.dataset.score2Bout, field = e.target.dataset.score2Field, side = e.target.dataset.score2Side;
+    if (!boutId || !field) return;
+    if (!state.gr2BoutScores[boutId]) state.gr2BoutScores[boutId] = {};
+    const entry = state.gr2BoutScores[boutId], raw = e.target.value;
+    if (field.startsWith('courage') || field.startsWith('appTech')) {
+      entry[field] = raw === '' ? '' : Math.max(-10, Math.min(10, Number(raw)));
+      if (entry[`courage${side}`] !== '' || entry[`appTech${side}`] !== '') {
+        const outSum = Math.max(-20, Math.min(20, Number(entry[`courage${side}`] || 0) + Number(entry[`appTech${side}`] || 0)));
+        entry[`outcomes${side}`] = outSum;
+        const outInput = document.querySelector(`input[data-score2-bout="${CSS.escape(boutId)}"][data-score2-field="outcomes${side}"]`);
+        if (outInput) outInput.value = outSum;
+      }
+      if (entry[`grap${side}`] !== '' || entry[`outcomes${side}`] !== '') {
+        const sum = Math.min(100, Math.max(0, Math.round(Math.min(80, Number(entry[`grap${side}`] || 0)) + Number(entry[`outcomes${side}`] || 0))));
+        entry[`score${side}`] = sum;
+        const totalInput = document.querySelector(`input[data-score2-bout="${CSS.escape(boutId)}"][data-score2-field="score${side}"]`);
+        if (totalInput) totalInput.value = sum;
+      }
+    } else if (field.startsWith('grap') || field.startsWith('outcomes')) {
+      entry[field] = raw === '' ? '' : Number(raw);
+      if (entry[`grap${side}`] !== '' || entry[`outcomes${side}`] !== '') {
+        const sum = Math.min(100, Math.max(0, Math.round(Math.min(80, Number(entry[`grap${side}`] || 0)) + Number(entry[`outcomes${side}`] || 0))));
+        entry[`score${side}`] = sum;
+        const totalInput = document.querySelector(`input[data-score2-bout="${CSS.escape(boutId)}"][data-score2-field="score${side}"]`);
+        if (totalInput) totalInput.value = sum;
+      }
+    } else entry[field] = raw === '' ? '' : normalizeScore(raw);
+    const gradeEl = document.getElementById(`grade2-${boutId}-${side}`);
+    if (gradeEl) gradeEl.textContent = getLetterGrade(entry[`score${side}`]);
+    saveState(); updateHeaderCounts(); updateGr2ScoresSummaryOnly();
+  });
+  document.getElementById('btn-fill-sample-gr2-scores').addEventListener('click', () => {
+    if (state.gr2.matchups.length === 0) return showToast('Build GR 2 matchups first.');
+    populateSampleGr2Scores(); saveState(); renderGr2ScoresPanel(); showToast('Populated sample GR 2 scores. Ready for Final Grades!');
+  });
+  document.getElementById('btn-go-final-grades').addEventListener('click', () => switchTab('final-grades'));
+
+  // Final Grades Events
+  document.getElementById('fg-course-title').addEventListener('input', (e) => { state.fgCourseTitle = e.target.value; saveState(); });
+  document.getElementById('fg-instructor').addEventListener('input', (e) => { state.sheetInstructor = e.target.value; saveState(); });
+  document.getElementById('fg-go-section').addEventListener('input', (e) => { state.fgGoSection = e.target.value; saveState(); });
+  document.getElementById('fg-tbody').addEventListener('input', (e) => {
+    const studentId = e.target.dataset.fgStudent, field = e.target.dataset.fgField;
+    if (!studentId || !field) return;
+    if (!state.finalGradeOverrides[studentId]) state.finalGradeOverrides[studentId] = {};
+    const raw = e.target.value;
+    state.finalGradeOverrides[studentId][field] = raw === '' ? '' : Number(raw);
+    saveState(); updateHeaderCounts();
+    const rows = getFinalGradeRows(), row = rows.find((r) => r.id === studentId);
+    if (row) {
+      const fmtNum = (v) => (v === null || v === undefined ? '—' : String(v));
+      const fmtPct = (v) => (v === null || v === undefined ? '—' : `${Number.isInteger(v) ? v : v.toFixed(1)}%`);
+      const setEl = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
+      setEl(`fg-d-${studentId}`, fmtPct(row.quizGrade)); setEl(`fg-g-${studentId}`, fmtNum(row.gr1Total));
+      setEl(`fg-h-${studentId}`, fmtNum(row.gr1Grade40)); setEl(`fg-k-${studentId}`, fmtNum(row.gr2Total));
+      setEl(`fg-l-${studentId}`, fmtNum(row.gr2Grade50)); setEl(`fg-m-${studentId}`, fmtNum(row.finalRounded));
+      setEl(`fg-o-${studentId}`, row.finalLetter);
+    }
+    updateFinalGradesSummaryOnly(rows);
+  });
+  document.getElementById('btn-fill-sample-quizzes').addEventListener('click', () => {
+    if (state.roster.length === 0) return showToast('Roster is empty.');
+    populateSampleQuizzes(); saveState(); renderFinalGradesPanel(); showToast('Filled sample Quiz scores (out of 15).');
+  });
+  document.getElementById('btn-download-grades-csv').addEventListener('click', () => {
+    const rows = getFinalGradeRows();
+    if (rows.length === 0) return showToast('Roster is empty.');
+    downloadCsv(`PE_315_Final_Grades_${new Date().toISOString().slice(0, 10)}.csv`, [
+      '#,Name,Sex,Weight,Quiz_Pts,Quiz_10%,GR1_HoP,GR1_Grap,GR1_Total,GR1_40%,GR2_Out,GR2_Grap,GR2_Total,GR2_50%,Final_Grade,Letter',
+      ...rows.map((r, i) => [i + 1, `"${r.name.replace(/"/g, '""')}"`, r.sex, r.weight, r.quizPts ?? '', r.quizGrade ?? '', r.gr1Hop ?? '', r.gr1Grap ?? '', r.gr1Total ?? '', r.gr1Grade40 ?? '', r.gr2Outcomes ?? '', r.gr2Grap ?? '', r.gr2Total ?? '', r.gr2Grade50 ?? '', r.finalRounded ?? '', r.finalLetter === '—' ? '' : r.finalLetter].join(',')),
+    ].join('\n'));
+  });
+  document.getElementById('btn-download-grades-xlsx').addEventListener('click', downloadFinalGradesXlsx);
+
+  document.getElementById('sheet-course').addEventListener('input', (e) => { state.sheetCourse = e.target.value; saveState(); renderSheetsPanel(); });
+  document.getElementById('sheet-instructor').addEventListener('input', (e) => { state.sheetInstructor = e.target.value; saveState(); renderSheetsPanel(); });
+  document.getElementById('sheet-section').addEventListener('input', (e) => { state.sheetSection = e.target.value; saveState(); renderSheetsPanel(); });
+  document.getElementById('sheet-gr').addEventListener('input', (e) => { currentRound().sheetGr = e.target.value; saveState(); renderSheetsPanel(); });
+  document.getElementById('sheet-go').addEventListener('input', (e) => { currentRound().sheetGo = e.target.value; saveState(); renderSheetsPanel(); });
+  document.getElementById('sheet-date').addEventListener('change', (e) => { currentRound().sheetDate = e.target.value; saveState(); renderSheetsPanel(); });
+  document.getElementById('sheet-filter').addEventListener('change', (e) => { currentRound().sheetFilter = e.target.value; renderSheetsPanel(); });
+  document.getElementById('sheet-show-ability').addEventListener('change', (e) => { state.sheetShowAbility = e.target.checked; saveState(); renderSheetsPanel(); });
+  document.getElementById('btn-print-sheets').addEventListener('click', () => {
+    const rKey = currentRoundKey(), list = getApprovedSheetMatchups(rKey); if (list.length === 0) return showToast('Approve matchups before printing.');
+    document.getElementById('print-only-container').innerHTML = buildPe315PagesMarkup(list, rKey); window.print();
+  });
+  document.getElementById('btn-download-sheets').addEventListener('click', downloadPrintableHtml);
+
+  // Auth Screen Events
+  const setAuthMode = (mode) => {
+    const isLogin = mode === 'login';
+    document.getElementById('auth-login-form').classList.toggle('hidden', !isLogin);
+    document.getElementById('auth-register-form').classList.toggle('hidden', isLogin);
+    document.getElementById('auth-tab-login').classList.toggle('bg-[var(--primary)]', isLogin);
+    document.getElementById('auth-tab-login').classList.toggle('text-[var(--primary-foreground)]', isLogin);
+    document.getElementById('auth-tab-login').classList.toggle('text-[var(--muted-foreground)]', !isLogin);
+    document.getElementById('auth-tab-register').classList.toggle('bg-[var(--primary)]', !isLogin);
+    document.getElementById('auth-tab-register').classList.toggle('text-[var(--primary-foreground)]', !isLogin);
+    document.getElementById('auth-tab-register').classList.toggle('text-[var(--muted-foreground)]', isLogin);
+    document.getElementById('auth-login-error').classList.add('hidden');
+    document.getElementById('auth-reg-error').classList.add('hidden');
+  };
+  document.getElementById('auth-tab-login').addEventListener('click', () => setAuthMode('login'));
+  document.getElementById('auth-tab-register').addEventListener('click', () => setAuthMode('register'));
+
+  document.getElementById('auth-login-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const u = document.getElementById('auth-login-username').value;
+    const p = document.getElementById('auth-login-password').value;
+    const res = authenticateUser(db.users, u, p);
+    const errEl = document.getElementById('auth-login-error');
+    if (!res.ok) { errEl.textContent = res.error; errEl.classList.remove('hidden'); return; }
+    errEl.classList.add('hidden');
+    signInUser(res.user);
+  });
+
+  document.querySelectorAll('[data-quick-login]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const [u, p] = btn.dataset.quickLogin.split(':');
+      const res = authenticateUser(db.users, u, p);
+      if (res.ok) signInUser(res.user);
+    });
+  });
+
+  document.getElementById('auth-register-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const res = registerUser(db.users, {
+      displayName: document.getElementById('auth-reg-name').value,
+      username: document.getElementById('auth-reg-username').value,
+      password: document.getElementById('auth-reg-password').value,
+      role: document.getElementById('auth-reg-role').value,
+    });
+    const errEl = document.getElementById('auth-reg-error');
+    if (!res.ok) { errEl.textContent = res.error; errEl.classList.remove('hidden'); return; }
+    errEl.classList.add('hidden');
+    db.users.push(res.user);
+    persistDb();
+    signInUser(res.user);
+    showToast(`Welcome, ${res.user.displayName}! Select your Year, Go, and Section above.`);
+  });
+
+  document.getElementById('btn-sign-out').addEventListener('click', signOutUser);
+
+  // Class Context Selector Events (Year 2026-2050, Go A-H/Other, Section M1..T5/Other)
+  const handleContextChange = () => {
+    if (!currentUser) return;
+    saveState();
+    state.context.ownerUserId = currentUser.id;
+    state.context.ownerDisplayName = currentUser.displayName;
+    state.context.inspectingExternal = false;
+    state.context.year = Number(document.getElementById('ctx-year').value) || 2026;
+    state.context.goSelect = document.getElementById('ctx-go').value;
+    state.context.goCustom = document.getElementById('ctx-go-custom').value.trim();
+    state.context.sectionSelect = document.getElementById('ctx-section').value;
+    state.context.sectionCustom = document.getElementById('ctx-section-custom').value.trim();
+    loadContextSection();
+    if (state.activeTab === 'admin') renderAdminPanel();
+    else switchTab(state.activeTab);
+    showToast(`Switched workspace to ${state.context.year} · Go ${activeGoValue()} · Section ${activeSectionValue()}.`);
+  };
+  document.getElementById('ctx-year').addEventListener('change', handleContextChange);
+  document.getElementById('ctx-go').addEventListener('change', () => {
+    document.getElementById('ctx-go-custom').classList.toggle('hidden', document.getElementById('ctx-go').value !== 'Other');
+    handleContextChange();
+  });
+  document.getElementById('ctx-go-custom').addEventListener('change', handleContextChange);
+  document.getElementById('ctx-section').addEventListener('change', () => {
+    document.getElementById('ctx-section-custom').classList.toggle('hidden', document.getElementById('ctx-section').value !== 'Other');
+    handleContextChange();
+  });
+  document.getElementById('ctx-section-custom').addEventListener('change', handleContextChange);
+
+  document.getElementById('ctx-saved-sections').addEventListener('change', (e) => {
+    const key = e.target.value;
+    if (!key || !db.sections[key]) return;
+    saveState();
+    openSectionByKey(key);
+    if (state.activeTab === 'admin') renderAdminPanel();
+    else switchTab(state.activeTab);
+  });
+  document.getElementById('btn-exit-inspect').addEventListener('click', () => {
+    if (!currentUser) return;
+    state.context.ownerUserId = currentUser.id;
+    state.context.ownerDisplayName = currentUser.displayName;
+    state.context.inspectingExternal = false;
+    restoreUserLastContext(currentUser);
+    loadContextSection();
+    switchTab('admin');
+    showToast(`Returned to ${currentUser.displayName}'s workspace.`);
+  });
+
+  // Admin Analytics & Query Hub Events
+  document.getElementById('btn-admin-run-nl').addEventListener('click', () => runAdminNaturalLanguageQuery());
+  document.getElementById('admin-nl-query').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); runAdminNaturalLanguageQuery(); } });
+  document.querySelectorAll('[data-admin-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.getElementById('admin-nl-query').value = btn.dataset.adminPreset;
+      runAdminNaturalLanguageQuery();
+    });
+  });
+  document.getElementById('btn-admin-apply-filters').addEventListener('click', () => {
+    const f = readAdminFiltersFromUI();
+    runAdminQueryAndRender(f);
+  });
+  document.getElementById('btn-admin-reset-filters').addEventListener('click', () => {
+    document.getElementById('admin-nl-query').value = '';
+    const f = parseAdminQuery('');
+    syncAdminFiltersToUI(f);
+    runAdminQueryAndRender(f);
+  });
+  document.getElementById('btn-admin-export-csv').addEventListener('click', exportAdminQueryCsv);
+  document.getElementById('btn-admin-backup-json').addEventListener('click', downloadDatabaseBackup);
+  document.getElementById('file-admin-import-json').addEventListener('change', (e) => {
+    const file = e.target.files && e.target.files[0]; if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result || ''));
+        if (!parsed || !Array.isArray(parsed.users) || !parsed.sections) throw new Error('Invalid PE 315 backup file.');
+        db = parsed;
+        if (!db.userPrefs) db.userPrefs = {};
+        persistDb();
+        renderAdminPanel();
+        renderSavedSectionsDropdown();
+        updateHeaderCounts();
+        showToast(`Imported backup (${Object.keys(db.sections).length} sections across ${db.users.length} accounts).`);
+      } catch (err) { showToast(`Import failed: ${err.message}`); }
+      e.target.value = '';
+    };
+    reader.readAsText(file);
+  });
+  document.getElementById('admin-sections-tbody').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-inspect-section]');
+    if (!btn) return;
+    const key = btn.dataset.inspectSection;
+    if (!db.sections[key]) return;
+    openSectionByKey(key);
+    switchTab('roster');
+  });
+}
+
+// =========================================================================
+// AUTH, CONTEXT BAR & ADMIN ANALYTICS CONTROLLERS
+// =========================================================================
+function populateYearDropdowns() {
+  const ctxYear = document.getElementById('ctx-year');
+  const aqYear = document.getElementById('aq-year');
+  ctxYear.innerHTML = YEARS_RANGE.map((y) => `<option value="${y}">${y}</option>`).join('');
+  aqYear.innerHTML = `<option value="ALL">All Years</option>` + YEARS_RANGE.map((y) => `<option value="${y}">${y}</option>`).join('');
+}
+
+function renderSavedSectionsDropdown() {
+  const sel = document.getElementById('ctx-saved-sections');
+  if (!sel || !db || !currentUser) return;
+  const ownSections = Object.values(db.sections)
+    .filter((s) => s.ownerUserId === currentUser.id)
+    .sort((a, b) => (b.year - a.year) || String(a.go).localeCompare(String(b.go)) || String(a.section).localeCompare(String(b.section)));
+  const curKey = currentSectionKey();
+  if (ownSections.length === 0) {
+    sel.innerHTML = `<option value="">No saved sections yet</option>`;
+    return;
+  }
+  sel.innerHTML = `<option value="">Jump to saved (${ownSections.length})…</option>` + ownSections.map((s) =>
+    `<option value="${escHtml(s.key)}" ${s.key === curKey ? 'selected' : ''}>${s.year} · Go ${escHtml(s.go)} · ${escHtml(s.section)} (${(s.roster || []).length} stu)</option>`
+  ).join('');
+}
+
+function syncContextBarUI() {
+  document.getElementById('ctx-year').value = String(state.context.year);
+  document.getElementById('ctx-go').value = state.context.goSelect;
+  const goCust = document.getElementById('ctx-go-custom');
+  goCust.value = state.context.goCustom || '';
+  goCust.classList.toggle('hidden', state.context.goSelect !== 'Other');
+
+  document.getElementById('ctx-section').value = state.context.sectionSelect;
+  const secCust = document.getElementById('ctx-section-custom');
+  secCust.value = state.context.sectionCustom || '';
+  secCust.classList.toggle('hidden', state.context.sectionSelect !== 'Other');
+
+  const inspectBanner = document.getElementById('admin-inspect-banner');
+  if (state.context.inspectingExternal) {
+    inspectBanner.classList.remove('hidden');
+    document.getElementById('admin-inspect-text').textContent =
+      `Admin Inspecting: ${state.context.ownerDisplayName} — ${state.context.year} · Go ${activeGoValue()} · Section ${activeSectionValue()}`;
+  } else {
+    inspectBanner.classList.add('hidden');
+  }
+  const statusEl = document.getElementById('ctx-save-status');
+  const exists = Boolean(db && db.sections[currentSectionKey()]);
+  if (statusEl) {
+    statusEl.textContent = exists
+      ? `Saved · ${state.context.year} · Go ${activeGoValue()} · ${activeSectionValue()}`
+      : `New · ${state.context.year} · Go ${activeGoValue()} · ${activeSectionValue()}`;
+  }
+  renderSavedSectionsDropdown();
+}
+
+function openSectionByKey(key) {
+  const rec = db.sections[key];
+  if (!rec) return;
+  state.context = {
+    ownerUserId: rec.ownerUserId,
+    ownerDisplayName: rec.ownerDisplayName,
+    year: Number(rec.year) || 2026,
+    goSelect: rec.goSelect || (GO_OPTIONS.includes(rec.go) ? rec.go : 'Other'),
+    goCustom: rec.goCustom || (GO_OPTIONS.includes(rec.go) ? '' : rec.go),
+    sectionSelect: rec.sectionSelect || (SECTION_OPTIONS.includes(rec.section) ? rec.section : 'Other'),
+    sectionCustom: rec.sectionCustom || (SECTION_OPTIONS.includes(rec.section) ? '' : rec.section),
+    inspectingExternal: rec.ownerUserId !== currentUser.id,
+  };
+  loadContextSection(rec);
+  showToast(`Loaded ${rec.ownerDisplayName} · ${rec.year} · Go ${rec.go} · Section ${rec.section}.`);
+}
+
+function restoreUserLastContext(user) {
+  const pref = (db.userPrefs && db.userPrefs[user.id]) || {};
+  state.learning = pref.learning ? { ...createLearningState(), ...pref.learning } : createLearningState();
+  if (pref.lastContext) {
+    state.context = {
+      ownerUserId: user.id,
+      ownerDisplayName: user.displayName,
+      year: Number(pref.lastContext.year) || 2026,
+      goSelect: pref.lastContext.goSelect || 'A',
+      goCustom: pref.lastContext.goCustom || '',
+      sectionSelect: pref.lastContext.sectionSelect || 'M1',
+      sectionCustom: pref.lastContext.sectionCustom || '',
+      inspectingExternal: false,
+    };
+    return;
+  }
+  const firstOwn = Object.values(db.sections).find((s) => s.ownerUserId === user.id);
+  if (firstOwn) {
+    state.context = {
+      ownerUserId: user.id,
+      ownerDisplayName: user.displayName,
+      year: Number(firstOwn.year) || 2026,
+      goSelect: firstOwn.goSelect || 'A',
+      goCustom: firstOwn.goCustom || '',
+      sectionSelect: firstOwn.sectionSelect || 'M1',
+      sectionCustom: firstOwn.sectionCustom || '',
+      inspectingExternal: false,
+    };
+  } else {
+    state.context = {
+      ownerUserId: user.id,
+      ownerDisplayName: user.displayName,
+      year: Math.max(2026, new Date().getFullYear()),
+      goSelect: 'A', goCustom: '',
+      sectionSelect: 'M1', sectionCustom: '',
+      inspectingExternal: false,
+    };
+  }
+}
+
+function signInUser(user) {
+  currentUser = user;
+  try { localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify({ userId: user.id })); } catch (_) {}
+  document.getElementById('auth-screen').classList.add('hidden');
+  document.getElementById('app-shell').classList.remove('hidden');
+
+  const roleMeta = USER_ROLES[user.role] || USER_ROLES.instructor;
+  document.getElementById('header-user-name').textContent = user.displayName;
+  document.getElementById('header-user-role').textContent = roleMeta.isAdmin ? `${roleMeta.label} · Admin` : roleMeta.label;
+  document.getElementById('tab-sep-admin').classList.toggle('hidden', !roleMeta.isAdmin);
+  document.getElementById('tab-btn-admin').classList.toggle('hidden', !roleMeta.isAdmin);
+
+  restoreUserLastContext(user);
+  loadContextSection();
+  renderRoster();
+  switchTab(roleMeta.isAdmin ? 'admin' : 'roster');
+}
+
+function signOutUser() {
+  saveState();
+  currentUser = null;
+  try { localStorage.removeItem(SESSION_STORAGE_KEY); } catch (_) {}
+  document.getElementById('app-shell').classList.add('hidden');
+  document.getElementById('auth-screen').classList.remove('hidden');
+  document.getElementById('auth-login-password').value = '';
+}
+
+function getAllInstructorNames() {
+  const set = new Set();
+  Object.values(db?.sections || {}).forEach((s) => { if (s.ownerDisplayName) set.add(s.ownerDisplayName); });
+  return [...set].sort();
+}
+
+function syncAdminFiltersToUI(f) {
+  document.getElementById('aq-timeframe').value = f.timeframe || 'all';
+  document.getElementById('aq-year').value = f.year || 'ALL';
+  document.getElementById('aq-round').value = f.round || 'ALL';
+  document.getElementById('aq-sex').value = f.sex || 'ALL';
+  document.getElementById('aq-instructor').value = f.instructor || 'ALL';
+  document.getElementById('aq-go').value = f.go || 'ALL';
+  document.getElementById('aq-section').value = f.section || 'ALL';
+  document.getElementById('aq-wtlbs-op').value = f.weightLbsOp || 'none';
+  document.getElementById('aq-wtlbs-val').value = f.weightLbsVal !== null && f.weightLbsVal !== undefined ? f.weightLbsVal : '';
+  document.getElementById('aq-wtpct-op').value = f.weightPctOp || 'none';
+  document.getElementById('aq-wtpct-val').value = f.weightPctVal !== null && f.weightPctVal !== undefined ? f.weightPctVal : '';
+  document.getElementById('aq-ab-op').value = f.abilityOp || 'none';
+  document.getElementById('aq-ab-val').value = f.abilityVal !== null && f.abilityVal !== undefined ? f.abilityVal : '';
+  document.getElementById('aq-groupby').value = f.groupBy || 'none';
+  document.getElementById('aq-only-double').checked = Boolean(f.onlyDouble);
+  document.getElementById('aq-only-rematch').checked = Boolean(f.onlyRematch);
+}
+
+function readAdminFiltersFromUI() {
+  const numOrNull = (v) => (v === '' || v === null || v === undefined || !Number.isFinite(Number(v)) ? null : Number(v));
+  const nlText = document.getElementById('admin-nl-query').value || '';
+  const intent = /final\s+grade/i.test(nlText) ? 'final_grades' : 'score_diff';
+  return {
+    timeframe: document.getElementById('aq-timeframe').value,
+    year: document.getElementById('aq-year').value,
+    round: document.getElementById('aq-round').value,
+    sex: document.getElementById('aq-sex').value,
+    instructor: document.getElementById('aq-instructor').value,
+    go: document.getElementById('aq-go').value,
+    section: document.getElementById('aq-section').value,
+    weightLbsOp: document.getElementById('aq-wtlbs-op').value,
+    weightLbsVal: numOrNull(document.getElementById('aq-wtlbs-val').value),
+    weightPctOp: document.getElementById('aq-wtpct-op').value,
+    weightPctVal: numOrNull(document.getElementById('aq-wtpct-val').value),
+    abilityOp: document.getElementById('aq-ab-op').value,
+    abilityVal: numOrNull(document.getElementById('aq-ab-val').value),
+    groupBy: document.getElementById('aq-groupby').value,
+    onlyDouble: document.getElementById('aq-only-double').checked,
+    onlyRematch: document.getElementById('aq-only-rematch').checked,
+    intent,
+  };
+}
+
+function runAdminNaturalLanguageQuery() {
+  const text = document.getElementById('admin-nl-query').value;
+  const parsed = parseAdminQuery(text, { instructors: getAllInstructorNames() });
+  syncAdminFiltersToUI(parsed);
+  runAdminQueryAndRender(parsed);
+}
+
+function runAdminQueryAndRender(filters) {
+  const res = executeAdminQuery(db, filters, MATCHMAKER_FNS, new Date());
+  lastAdminResult = res;
+
+  document.getElementById('admin-answer-text').textContent = res.answerText;
+  const pills = [];
+  if (filters.timeframe === 'last_year') pills.push('Last 12 Months');
+  else if (filters.timeframe === 'last_6m') pills.push('Last 6 Months');
+  else if (filters.timeframe === 'last_90d') pills.push('Last 90 Days');
+  else if (filters.year !== 'ALL') pills.push(`Year ${filters.year}`);
+  if (filters.round !== 'ALL') pills.push(filters.round);
+  if (filters.sex !== 'ALL') pills.push(filters.sex === 'M' ? 'Male (M)' : 'Female (F)');
+  if (filters.instructor !== 'ALL') pills.push(filters.instructor);
+  if (filters.go !== 'ALL') pills.push(`Go ${filters.go}`);
+  if (filters.section !== 'ALL') pills.push(`Sec ${filters.section}`);
+  if (filters.weightLbsOp !== 'none' && filters.weightLbsVal !== null) pills.push(`Wt Diff ${filters.weightLbsOp} ${filters.weightLbsVal} lbs`);
+  if (filters.weightPctOp !== 'none' && filters.weightPctVal !== null) pills.push(`Wt Diff ${filters.weightPctOp} ${filters.weightPctVal}%`);
+  if (filters.abilityOp !== 'none' && filters.abilityVal !== null) pills.push(`Ability Diff ${filters.abilityOp} ${filters.abilityVal}`);
+  if (filters.onlyDouble) pills.push('Double-Fighters');
+  if (filters.onlyRematch) pills.push('Rematches');
+  if (filters.groupBy !== 'none') pills.push(`Grouped by ${filters.groupBy}`);
+
+  document.getElementById('admin-filter-pills').innerHTML = (pills.length ? pills : ['All Records']).map((p) =>
+    `<span class="px-2 py-0.5 rounded-full text-[11px] font-mono bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)]">${escHtml(p)}</span>`
+  ).join('');
+
+  const s = res.summary;
+  document.getElementById('aq-kpi-bouts').textContent = String(s.scoredCount);
+  document.getElementById('aq-kpi-absdiff').textContent = s.avgAbsScoreDiff !== null ? `${s.avgAbsScoreDiff} pts` : '—';
+  document.getElementById('aq-kpi-heavier-adv').textContent = s.avgHeavierAdv !== null ? `${s.avgHeavierAdv >= 0 ? '+' : ''}${s.avgHeavierAdv} pts` : '—';
+  document.getElementById('aq-kpi-heavier-win').textContent = s.heavierWinRatePct !== null ? `${s.heavierWinRatePct}%` : '—';
+  document.getElementById('aq-kpi-baseline').textContent = res.baselineSummary && res.baselineSummary.avgAbsScoreDiff !== null ? `${res.baselineSummary.avgAbsScoreDiff} pts` : '—';
+  document.getElementById('aq-kpi-final').textContent = res.gradeSummary.meanFinal !== null ? `${res.gradeSummary.meanFinal} (${pe315FinalLetterGrade(Math.round(res.gradeSummary.meanFinal))})` : '—';
+
+  // Group breakdown table
+  const gPanel = document.getElementById('admin-group-panel');
+  if (res.groups.length > 0) {
+    gPanel.classList.remove('hidden');
+    document.getElementById('admin-group-tbody').innerHTML = res.groups.map((g) => `
+      <tr>
+        <td class="py-2 px-3 font-semibold text-[var(--foreground)]">${escHtml(g.label)}</td>
+        <td class="py-2 px-3 font-mono">${g.scoredCount}</td>
+        <td class="py-2 px-3 font-mono">${g.avgAbsScoreDiff !== null ? `${g.avgAbsScoreDiff} pts` : '—'}</td>
+        <td class="py-2 px-3 font-mono">${g.avgHeavierAdv !== null ? `${g.avgHeavierAdv >= 0 ? '+' : ''}${g.avgHeavierAdv} pts` : '—'}</td>
+        <td class="py-2 px-3 font-mono">${g.heavierWinRatePct !== null ? `${g.heavierWinRatePct}%` : '—'}</td>
+        <td class="py-2 px-3 font-mono">${g.avgBoutScore !== null ? g.avgBoutScore : '—'}</td>
+        <td class="py-2 px-3 font-mono font-bold">${g.meanFinal !== null ? `${g.meanFinal} (${pe315FinalLetterGrade(Math.round(g.meanFinal))})` : '—'}</td>
+      </tr>`).join('');
+  } else {
+    gPanel.classList.add('hidden');
+  }
+
+  // Matching bouts table
+  document.getElementById('admin-bouts-count').textContent = `${res.matchedBouts.length} bout(s)`;
+  const bTbody = document.getElementById('admin-bouts-tbody');
+  if (res.matchedBouts.length === 0) {
+    bTbody.innerHTML = `<tr><td colspan="9" class="py-6 text-center text-xs text-[var(--muted-foreground)]">No bouts match the current query filters.</td></tr>`;
+  } else {
+    bTbody.innerHTML = res.matchedBouts.map((b) => `
+      <tr class="hover:bg-[var(--background)]/60">
+        <td class="py-2 px-2.5 font-mono text-[var(--muted-foreground)] whitespace-nowrap">${escHtml(b.date)}</td>
+        <td class="py-2 px-2.5 font-mono whitespace-nowrap">${b.year}·${escHtml(b.go)}·${escHtml(b.section)}</td>
+        <td class="py-2 px-2.5 whitespace-nowrap">${escHtml(b.instructor)}</td>
+        <td class="py-2 px-2.5 font-mono font-semibold">${escHtml(b.round)}</td>
+        <td class="py-2 px-2.5">${escHtml(b.fighterAName)} <span class="font-mono text-[var(--muted-foreground)]">(${formatWeightShort(b.fighterAWeight)}lb · ${b.scoreA ?? '—'})</span></td>
+        <td class="py-2 px-2.5">${escHtml(b.fighterBName)} <span class="font-mono text-[var(--muted-foreground)]">(${formatWeightShort(b.fighterBWeight)}lb · ${b.scoreB ?? '—'})</span></td>
+        <td class="py-2 px-2.5 font-mono whitespace-nowrap">${b.weightDiffLbs} lb (${b.weightDiffPct}%)</td>
+        <td class="py-2 px-2.5 font-mono font-bold">${b.absScoreDiff !== null ? `${b.absScoreDiff} pts` : '—'}</td>
+        <td class="py-2 px-2.5 font-mono">${b.heavierScoreAdvantage !== null ? `${b.heavierScoreAdvantage >= 0 ? '+' : ''}${b.heavierScoreAdvantage}` : '—'}</td>
+      </tr>`).join('');
+  }
+}
+
+function renderAdminPanel() {
+  updateHeaderCounts();
+  // Populate instructor, Go, and Section filter dropdowns dynamically (including any custom "Other" values)
+  const instSel = document.getElementById('aq-instructor');
+  const prevInst = instSel.value || 'ALL';
+  const instructors = getAllInstructorNames();
+  instSel.innerHTML = `<option value="ALL">All Instructors</option>` + instructors.map((name) => `<option value="${escHtml(name)}">${escHtml(name)}</option>`).join('');
+  if (instructors.includes(prevInst)) instSel.value = prevInst;
+
+  const goSel = document.getElementById('aq-go');
+  const prevGo = goSel.value || 'ALL';
+  const allGos = [...new Set(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', ...Object.values(db?.sections || {}).map((s) => s.go).filter(Boolean)])];
+  goSel.innerHTML = `<option value="ALL">All GOs</option>` + allGos.map((g) => `<option value="${escHtml(g)}">${escHtml(g)}</option>`).join('');
+  if (allGos.includes(prevGo)) goSel.value = prevGo;
+
+  const secSel = document.getElementById('aq-section');
+  const prevSec = secSel.value || 'ALL';
+  const allSecs = [...new Set(['M1', 'M3', 'M5', 'T1', 'T3', 'T5', ...Object.values(db?.sections || {}).map((s) => s.section).filter(Boolean)])];
+  secSel.innerHTML = `<option value="ALL">All Sections</option>` + allSecs.map((s) => `<option value="${escHtml(s)}">${escHtml(s)}</option>`).join('');
+  if (allSecs.includes(prevSec)) secSel.value = prevSec;
+
+  // All Saved Course Sections directory
+  const sections = Object.values(db?.sections || {}).sort((a, b) => (b.year - a.year) || String(a.go).localeCompare(String(b.go)) || String(a.section).localeCompare(String(b.section)));
+  document.getElementById('admin-sections-count').textContent = `${sections.length} saved section(s)`;
+  const allGrades = flattenDatabaseGrades(db, MATCHMAKER_FNS);
+  document.getElementById('admin-sections-tbody').innerHTML = sections.length === 0
+    ? `<tr><td colspan="8" class="py-6 text-center text-xs text-[var(--muted-foreground)]">No saved sections in database yet.</td></tr>`
+    : sections.map((sec) => {
+        const secGrades = allGrades.filter((g) => g.sectionKey === sec.key && g.finalRounded !== null);
+        const mean = secGrades.length ? (secGrades.reduce((a, b) => a + b.finalRounded, 0) / secGrades.length).toFixed(1) : null;
+        return `
+          <tr class="hover:bg-[var(--background)]/60">
+            <td class="py-2 px-3 font-mono font-semibold">${sec.year}</td>
+            <td class="py-2 px-3 font-mono">Go ${escHtml(sec.go)}</td>
+            <td class="py-2 px-3 font-mono">${escHtml(sec.section)}</td>
+            <td class="py-2 px-3 font-medium text-[var(--foreground)]">${escHtml(sec.ownerDisplayName || 'Unknown')}</td>
+            <td class="py-2 px-3 font-mono">${(sec.roster || []).length}</td>
+            <td class="py-2 px-3 font-mono">${(sec.gr1Matchups || []).length} / ${(sec.gr2Matchups || []).length}</td>
+            <td class="py-2 px-3 font-mono font-bold">${mean !== null ? `${mean} (${pe315FinalLetterGrade(Math.round(Number(mean)))})` : '—'}</td>
+            <td class="py-2 px-3 text-right"><button type="button" data-inspect-section="${escHtml(sec.key)}" class="px-2.5 py-1 rounded text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] hover:opacity-80 cursor-pointer">Inspect</button></td>
+          </tr>`;
+      }).join('');
+
+  runAdminNaturalLanguageQuery();
+}
+
+function exportAdminQueryCsv() {
+  if (!lastAdminResult || lastAdminResult.matchedBouts.length === 0) return showToast('No matching bouts to export.');
+  const lines = [
+    'Date,Year,Go,Section,Instructor,Round,Sex,Blue_Fighter,Blue_Wt,Blue_Score,Gray_Fighter,Gray_Wt,Gray_Score,Wt_Diff_Lbs,Wt_Diff_Pct,Ability_Diff,Abs_Score_Diff,Heavier_Score_Adv',
+    ...lastAdminResult.matchedBouts.map((b) => [
+      b.date, b.year, `"${b.go}"`, `"${b.section}"`, `"${b.instructor.replace(/"/g, '""')}"`, b.round, b.sex,
+      `"${b.fighterAName.replace(/"/g, '""')}"`, b.fighterAWeight, b.scoreA ?? '',
+      `"${b.fighterBName.replace(/"/g, '""')}"`, b.fighterBWeight, b.scoreB ?? '',
+      b.weightDiffLbs, b.weightDiffPct, b.abilityDiff, b.absScoreDiff ?? '', b.heavierScoreAdvantage ?? '',
+    ].join(',')),
+  ];
+  downloadCsv(`PE_315_Admin_Query_${new Date().toISOString().slice(0, 10)}.csv`, lines.join('\n'));
+  showToast(`Exported ${lastAdminResult.matchedBouts.length} matching bout(s) to CSV.`);
+}
+
+function downloadDatabaseBackup() {
+  const blob = new Blob([JSON.stringify(db, null, 2)], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a'); a.href = url;
+  a.download = `PE_315_Course_Database_Backup_${new Date().toISOString().slice(0, 10)}.json`;
+  document.body.appendChild(a); a.click(); document.body.removeChild(a); URL.revokeObjectURL(url);
+  showToast('Downloaded full course database backup (.json).');
+}
+
+(async function init() {
+  populateYearDropdowns();
+  connectOmarchyThemeStream();
+  await loadOrCreateDb();
+  wireEvents();
+
+  let restored = null;
+  try {
+    const sess = JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY) || 'null');
+    if (sess && sess.userId) restored = db.users.find((u) => u.id === sess.userId) || null;
+  } catch (_) {}
+
+  if (restored) {
+    signInUser(restored);
+  } else {
+    document.getElementById('auth-screen').classList.remove('hidden');
+    document.getElementById('app-shell').classList.add('hidden');
+  }
+})();
