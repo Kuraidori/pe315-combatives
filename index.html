@@ -491,7 +491,7 @@
         </div>
 
         <!-- Natural-Language Query Input -->
-        <div class="space-y-2">
+        <div class="space-y-2.5">
           <label for="admin-nl-query" class="block text-xs font-semibold text-[var(--foreground)]">Ask a Question Across All Course Data</label>
           <div class="flex flex-col sm:flex-row gap-2">
             <input id="admin-nl-query" type="text"
@@ -500,18 +500,36 @@
               class="flex-1 px-3 py-2 rounded-md text-xs sm:text-sm bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)]" />
             <button id="btn-admin-run-nl" type="button" class="px-4 py-2 rounded-md text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 transition cursor-pointer shrink-0">Run Query</button>
           </div>
-          <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
-            <span class="text-[var(--muted-foreground)] font-medium">Presets:</span>
-            <button type="button" data-admin-preset="over the last year, when the weight difference in GR1 was higher than 10lbs for males, what was the difference in score?" class="px-2 py-0.5 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] hover:opacity-80 cursor-pointer">GR1 males &gt; 10 lbs diff (last year)</button>
-            <button type="button" data-admin-preset="over the last year, in GR2 for females where ability difference >= 1.0, what was the score difference?" class="px-2 py-0.5 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] hover:opacity-80 cursor-pointer">GR2 females ability diff &ge; 1.0</button>
-            <button type="button" data-admin-preset="compare GR1 vs GR2 average scores over the last year" class="px-2 py-0.5 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] hover:opacity-80 cursor-pointer">GR1 vs GR2 scores</button>
-            <button type="button" data-admin-preset="in 2026 compare final grades by instructor" class="px-2 py-0.5 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] hover:opacity-80 cursor-pointer">Final grades by instructor</button>
-            <button type="button" data-admin-preset="over the last year compare score difference by sex" class="px-2 py-0.5 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] hover:opacity-80 cursor-pointer">Score diff by sex</button>
+          <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="text-[var(--muted-foreground)] font-medium">Presets:</span>
+              <button type="button" data-admin-preset="over the last year, when the weight difference in GR1 was higher than 10lbs for males, what was the difference in score?" class="px-2 py-0.5 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] hover:opacity-80 cursor-pointer">GR1 males &gt; 10 lbs diff (last year)</button>
+              <button type="button" data-admin-preset="over the last year, in GR2 for females where ability difference >= 1.0, what was the score difference?" class="px-2 py-0.5 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] hover:opacity-80 cursor-pointer">GR2 females ability diff &ge; 1.0</button>
+              <button type="button" data-admin-preset="compare GR1 vs GR2 average scores over the last year" class="px-2 py-0.5 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] hover:opacity-80 cursor-pointer">GR1 vs GR2 scores</button>
+              <button type="button" data-admin-preset="in 2026 compare final grades by instructor" class="px-2 py-0.5 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] hover:opacity-80 cursor-pointer">Final grades by instructor</button>
+              <button type="button" data-admin-preset="over the last year compare score difference by sex" class="px-2 py-0.5 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] hover:opacity-80 cursor-pointer">Score diff by sex</button>
+            </div>
+            <button id="btn-toggle-admin-filters" type="button" class="px-2.5 py-1 rounded bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)] hover:bg-[var(--secondary)] font-medium cursor-pointer shrink-0">Advanced Filters &#9662;</button>
           </div>
         </div>
 
-        <!-- Structured Filter Controls (synced with NL query) -->
-        <div class="pt-3 border-t border-[var(--border)] space-y-2.5">
+        <!-- Immediate Plain-English Query Answer Callout (directly beneath Run Query) -->
+        <div id="admin-answer-box" role="status" aria-live="polite" class="rounded-lg border border-[var(--border)] border-l-4 border-l-[var(--primary)] bg-[var(--background)] p-3.5 sm:p-4 space-y-2 transition">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-[var(--foreground)]">
+                <span class="inline-block w-2 h-2 rounded-full bg-[var(--success)]"></span>
+                Query Answer
+              </span>
+              <span id="admin-query-status" class="text-[11px] font-mono text-[var(--muted-foreground)]"></span>
+            </div>
+            <div id="admin-filter-pills" class="flex flex-wrap gap-1.5"></div>
+          </div>
+          <p id="admin-answer-text" class="text-sm sm:text-[15px] font-semibold text-[var(--foreground)] leading-relaxed"></p>
+        </div>
+
+        <!-- Collapsible Structured Filter Controls (synced with NL query) -->
+        <div id="admin-filters-drawer" class="hidden pt-3 border-t border-[var(--border)] space-y-2.5">
           <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 text-xs">
             <div>
               <label for="aq-timeframe" class="block text-[11px] text-[var(--muted-foreground)] mb-1">Timeframe</label>
@@ -599,15 +617,6 @@
         </div>
       </div>
 
-      <!-- Plain-English Query Answer Callout -->
-      <div id="admin-answer-box" class="bg-[var(--card)] border border-[var(--primary)] rounded-xl p-4 space-y-2">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="text-xs font-bold uppercase tracking-wide text-[var(--muted-foreground)]">Query Result</div>
-          <div id="admin-filter-pills" class="flex flex-wrap gap-1.5"></div>
-        </div>
-        <p id="admin-answer-text" class="text-sm font-medium text-[var(--foreground)] leading-relaxed"></p>
-      </div>
-
       <!-- KPI Cards -->
       <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <div class="bg-[var(--card)] border border-[var(--border)] rounded-lg p-3"><div class="text-[11px] text-[var(--muted-foreground)]">Scored Bouts</div><div id="aq-kpi-bouts" class="text-lg font-bold font-mono tabular-nums mt-0.5">—</div></div>
@@ -665,10 +674,10 @@
   </div>
 
   <div id="print-only-container" class="hidden"></div>
-  <script src="./src/matchmaker.js"></script>
-  <script src="./src/xlsxExporter.js"></script>
-  <script src="./src/pdfExporter.js"></script>
-  <script src="./src/adminAnalytics.js"></script>
-  <script src="./src/app.js"></script>
+  <script src="./src/matchmaker.js?v=20261128-4"></script>
+  <script src="./src/xlsxExporter.js?v=20261128-4"></script>
+  <script src="./src/pdfExporter.js?v=20261128-4"></script>
+  <script src="./src/adminAnalytics.js?v=20261128-4"></script>
+  <script src="./src/app.js?v=20261128-4"></script>
 </body>
 </html>

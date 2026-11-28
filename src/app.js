@@ -1355,23 +1355,28 @@ function wireEvents() {
   });
 
   // Admin Analytics & Query Hub Events
-  document.getElementById('btn-admin-run-nl').addEventListener('click', () => runAdminNaturalLanguageQuery());
-  document.getElementById('admin-nl-query').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); runAdminNaturalLanguageQuery(); } });
+  document.getElementById('btn-toggle-admin-filters').addEventListener('click', () => {
+    const drawer = document.getElementById('admin-filters-drawer');
+    const isHidden = drawer.classList.toggle('hidden');
+    updateAdminFilterToggleLabel(!isHidden);
+  });
+  document.getElementById('btn-admin-run-nl').addEventListener('click', () => runAdminNaturalLanguageQuery(true));
+  document.getElementById('admin-nl-query').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); runAdminNaturalLanguageQuery(true); } });
   document.querySelectorAll('[data-admin-preset]').forEach((btn) => {
     btn.addEventListener('click', () => {
       document.getElementById('admin-nl-query').value = btn.dataset.adminPreset;
-      runAdminNaturalLanguageQuery();
+      runAdminNaturalLanguageQuery(true);
     });
   });
   document.getElementById('btn-admin-apply-filters').addEventListener('click', () => {
     const f = readAdminFiltersFromUI();
-    runAdminQueryAndRender(f);
+    runAdminQueryAndRender(f, { highlight: true });
   });
   document.getElementById('btn-admin-reset-filters').addEventListener('click', () => {
     document.getElementById('admin-nl-query').value = '';
     const f = parseAdminQuery('');
     syncAdminFiltersToUI(f);
-    runAdminQueryAndRender(f);
+    runAdminQueryAndRender(f, { highlight: true });
   });
   document.getElementById('btn-admin-export-csv').addEventListener('click', exportAdminQueryCsv);
   document.getElementById('btn-admin-backup-json').addEventListener('click', downloadDatabaseBackup);
@@ -1594,14 +1599,24 @@ function readAdminFiltersFromUI() {
   };
 }
 
-function runAdminNaturalLanguageQuery() {
+let _lastAdminFilterCount = 0;
+
+function updateAdminFilterToggleLabel(isOpen) {
+  const btn = document.getElementById('btn-toggle-admin-filters');
+  if (!btn) return;
+  const open = isOpen !== undefined ? isOpen : !document.getElementById('admin-filters-drawer').classList.contains('hidden');
+  const countTxt = _lastAdminFilterCount > 0 ? ` (${_lastAdminFilterCount} active)` : '';
+  btn.innerHTML = `${open ? 'Hide' : 'Advanced'} Filters${countTxt} ${open ? '&#9652;' : '&#9662;'}`;
+}
+
+function runAdminNaturalLanguageQuery(highlight = false) {
   const text = document.getElementById('admin-nl-query').value;
   const parsed = parseAdminQuery(text, { instructors: getAllInstructorNames() });
   syncAdminFiltersToUI(parsed);
-  runAdminQueryAndRender(parsed);
+  runAdminQueryAndRender(parsed, { highlight });
 }
 
-function runAdminQueryAndRender(filters) {
+function runAdminQueryAndRender(filters, opts = {}) {
   const res = executeAdminQuery(db, filters, MATCHMAKER_FNS, new Date());
   lastAdminResult = res;
 
@@ -1623,9 +1638,31 @@ function runAdminQueryAndRender(filters) {
   if (filters.onlyRematch) pills.push('Rematches');
   if (filters.groupBy !== 'none') pills.push(`Grouped by ${filters.groupBy}`);
 
+  _lastAdminFilterCount = pills.length;
+  updateAdminFilterToggleLabel();
+
   document.getElementById('admin-filter-pills').innerHTML = (pills.length ? pills : ['All Records']).map((p) =>
     `<span class="px-2 py-0.5 rounded-full text-[11px] font-mono bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)]">${escHtml(p)}</span>`
   ).join('');
+
+  const statusEl = document.getElementById('admin-query-status');
+  if (statusEl) {
+    const tStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    const matchCount = filters.intent === 'final_grades'
+      ? `${res.gradeSummary.gradedCount} graded student${res.gradeSummary.gradedCount === 1 ? '' : 's'}`
+      : `${res.summary.scoredCount} scored bout${res.summary.scoredCount === 1 ? '' : 's'}`;
+    statusEl.textContent = `Updated ${tStr} · ${matchCount}`;
+  }
+
+  if (opts.highlight) {
+    const box = document.getElementById('admin-answer-box');
+    if (box) {
+      box.classList.remove('bout-highlight');
+      void box.offsetWidth;
+      box.classList.add('bout-highlight');
+      box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }
 
   const s = res.summary;
   document.getElementById('aq-kpi-bouts').textContent = String(s.scoredCount);
