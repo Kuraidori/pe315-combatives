@@ -365,10 +365,17 @@ function drawBoutBlockPdf(cv, x, y, totalW, matchup, grLabel, isGr2, gr1Scores, 
   const scB = isGr2 && fighterB && gr1Scores ? gr1Scores[fighterB.id] : null;
   let noteA = '';
   let noteB = '';
-  if (matchup && matchup.doubleFighterId) {
-    const txt = `2x FIGHT (${matchup.doubleSlot === 'first' ? 'FIRST BOUT' : 'LAST BOUT'}) - Keeps highest score`;
-    if (fighterA && fighterA.id === matchup.doubleFighterId) noteA = txt;
-    if (fighterB && fighterB.id === matchup.doubleFighterId) noteB = txt;
+  const buildNote = (fighter, isDouble) => {
+    const parts = [];
+    if (isDouble) parts.push(`2x FIGHT (${matchup.doubleSlot === 'first' ? 'FIRST BOUT' : 'LAST BOUT'}) - Keeps highest score`);
+    if (fighter && fighter.crossSectionGuest) {
+      parts.push(`CROSS-SECTION GUEST${fighter.guestSection ? ` (Home Sec: ${fighter.guestSection})` : ''}`);
+    }
+    return parts.join(' | ');
+  };
+  if (matchup) {
+    noteA = buildNote(fighterA, Boolean(matchup.doubleFighterId && fighterA && fighterA.id === matchup.doubleFighterId));
+    noteB = buildNote(fighterB, Boolean(matchup.doubleFighterId && fighterB && fighterB.id === matchup.doubleFighterId));
   }
 
   drawPe315FighterTablePdf(cv, gridX, y, sideW, rowHeights, fighterA, 'BLUE', isGr2, scA, noteA, showAbility);
@@ -478,19 +485,16 @@ function buildPe315SheetsPdf(matchups, opts = {}) {
   const dateStr = opts.dateStr || '';
   const gr1Scores = opts.gr1Scores || null;
   const showAbility = Boolean(opts.showAbility);
+  const blankPages = opts.blankPages !== undefined ? Math.max(0, Number(opts.blankPages) || 0) : 2;
 
   const marginX = 18;
   const contentW = PDF_PAGE_W - marginX * 2; // 756 pt (10.5 in)
   const pageStreams = [];
 
-  for (let i = 0; i < matchups.length; i += 2) {
-    const pageNum = Math.floor(i / 2) + 1;
+  const appendBoutSheetPage = (bout1, bout2, pageNum, isBlankSheet = false) => {
     const cv = createPdfPageCanvas();
-
-    // White background
     cv.rect(0, 0, PDF_PAGE_W, PDF_PAGE_H, '#ffffff');
 
-    // Top Header
     const hdrY = 36;
     cv.text(course, marginX, hdrY, { font: 'F2', size: 17 });
     cv.text(grLabel, PDF_PAGE_W - marginX, hdrY + 2, { font: 'F2', size: 23, align: 'right' });
@@ -507,14 +511,12 @@ function buildPe315SheetsPdf(matchups, opts = {}) {
     drawMetaField('GO:', goVal, marginX + 402, 46);
     drawMetaField('DATE:', dateStr, marginX + 478, 92);
 
-    // Bout 1 & Bout 2 (2 bouts / 4 people per page)
     let curY = 46;
-    const h1 = drawBoutBlockPdf(cv, marginX, curY, contentW, matchups[i], grLabel, isGr2, gr1Scores, showAbility);
+    const h1 = drawBoutBlockPdf(cv, marginX, curY, contentW, bout1, grLabel, isGr2, gr1Scores, showAbility);
     curY += h1 + (isGr2 ? 14 : 24);
-    const h2 = drawBoutBlockPdf(cv, marginX, curY, contentW, matchups[i + 1] || null, grLabel, isGr2, gr1Scores, showAbility);
+    const h2 = drawBoutBlockPdf(cv, marginX, curY, contentW, bout2, grLabel, isGr2, gr1Scores, showAbility);
     curY += h2 + (isGr2 ? 10 : 18);
 
-    // GR 2 Rubric Notes
     if (isGr2) {
       cv.text('Courage:', marginX, curY + 8, { font: 'F2', size: 7.4, underline: true });
       cv.text(
@@ -534,7 +536,6 @@ function buildPe315SheetsPdf(matchups, opts = {}) {
       curY += 40;
     }
 
-    // Red ROE / Bearing Warning
     const warnY = Math.min(curY + 12, PDF_PAGE_H - 36);
     cv.text(
       '*FAILURE TO MEET THE INTENT OF THE GR, COMPLY W/ ROEs, COMPLY W/ INSTRUCTOR DIRECTIONS, &/OR LOSS OF BEARING MAY',
@@ -549,15 +550,173 @@ function buildPe315SheetsPdf(matchups, opts = {}) {
       { font: 'F2', size: 8.6, color: '#dc2626', align: 'center' }
     );
 
-    // Bottom Page Number & Last Updated stamp
     const footY = PDF_PAGE_H - 12;
+    if (isBlankSheet) {
+      cv.text('BLANK AD-HOC BOUT SHEET (HAND-WRITTEN)', marginX, footY, { font: 'F2', size: 7.4, color: '#475569' });
+    }
     cv.text(`Page ${pageNum}`, PDF_PAGE_W / 2, footY, { font: 'F2', size: 8, align: 'center' });
     cv.text(isGr2 ? 'last updated 5 Dec 2024' : 'Last update 5 Dec 2024', PDF_PAGE_W - marginX, footY, { font: 'F3', size: 7.2, align: 'right' });
 
     pageStreams.push(cv.toStream());
+  };
+
+  for (let i = 0; i < matchups.length; i += 2) {
+    appendBoutSheetPage(matchups[i], matchups[i + 1] || null, pageStreams.length + 1, false);
+  }
+
+  for (let b = 0; b < blankPages; b++) {
+    appendBoutSheetPage(null, null, pageStreams.length + 1, true);
+  }
+
+  // Optional Ad-Hoc Substitution Pods Landscape Page(s) for easy mat-side no-show swaps
+  const adHocGroups = Array.isArray(opts.adHocGroups) ? opts.adHocGroups : [];
+  const crossSectionFlags = Array.isArray(opts.crossSectionFlags) ? opts.crossSectionFlags : [];
+  if (adHocGroups.length > 0) {
+    drawAdHocPodsPdfPages(pageStreams, adHocGroups, crossSectionFlags, {
+      course,
+      grLabel,
+      instructor,
+      section,
+      goVal,
+      dateStr,
+      startPageNum: pageStreams.length + 1,
+    });
   }
 
   return assemblePdf14(pageStreams);
+}
+
+function drawAdHocPodsPdfPages(pageStreams, divisions, crossSectionFlags, opts) {
+  const marginX = 18;
+  const contentW = PDF_PAGE_W - marginX * 2; // 756 pt
+  const colGap = 14;
+  const cardW = (contentW - colGap) / 2; // 371 pt per pod card (2 columns)
+
+  // Flatten pods with their division label so we can lay out cleanly across 2 columns & auto-paginate
+  const podItems = [];
+  divisions.forEach((div) => {
+    (div.pods || []).forEach((pod) => {
+      podItems.push({ divisionTitle: div.title, pod });
+    });
+  });
+  if (podItems.length === 0) return;
+
+  const newPage = (pageNum, subIndex) => {
+    const cv = createPdfPageCanvas();
+    cv.rect(0, 0, PDF_PAGE_W, PDF_PAGE_H, '#ffffff');
+    const hdrY = 34;
+    cv.text(`${opts.course} — AD-HOC SWAP PODS`, marginX, hdrY, { font: 'F2', size: 14 });
+    cv.text(opts.grLabel, PDF_PAGE_W - marginX, hdrY + 1, { font: 'F2', size: 20, align: 'right' });
+
+    const drawMeta = (label, val, x, lineLen) => {
+      cv.text(label, x, hdrY - 1, { font: 'F2', size: 8 });
+      const lw = pdfEstTextWidth(label, 8, true) + 3;
+      cv.line(x + lw, hdrY + 1, x + lw + lineLen, hdrY + 1, '#9ca3af', 0.65);
+      if (val) cv.text(val, x + lw + 2, hdrY - 1, { font: 'F2', size: 8, maxWidth: lineLen - 4 });
+    };
+    drawMeta('INSTRUCTOR:', opts.instructor, marginX + 230, 108);
+    drawMeta('SECTION:', opts.section, marginX + 402, 54);
+    drawMeta('GO:', opts.goVal, marginX + 502, 36);
+    drawMeta('DATE:', opts.dateStr, marginX + 566, 78);
+
+    cv.text(
+      'Grouped by Sex, Weight & Ability for fast mat-side substitutions when a student does not show up. Strictly keep swaps within the same sex.',
+      marginX,
+      48,
+      { font: 'F3', size: 7.8, color: '#334155', maxWidth: contentW }
+    );
+    cv.line(marginX, 53, PDF_PAGE_W - marginX, 53, '#0f172a', 1.0);
+
+    const footY = PDF_PAGE_H - 12;
+    cv.text(`Page ${pageNum} (Ad-Hoc Pods${subIndex > 1 ? ` #${subIndex}` : ''})`, PDF_PAGE_W / 2, footY, { font: 'F2', size: 8, align: 'center' });
+    cv.text('No-Show Backup Sheet', PDF_PAGE_W - marginX, footY, { font: 'F3', size: 7.2, align: 'right', color: '#475569' });
+    return cv;
+  };
+
+  let subIdx = 1;
+  let pageNum = opts.startPageNum;
+  let cv = newPage(pageNum, subIdx);
+  let curY = 62;
+  const maxY = PDF_PAGE_H - (crossSectionFlags.length > 0 ? 74 : 28);
+
+  const calcPodHeight = (pod) => 24 + 15 + pod.fighters.length * 18 + 6;
+
+  // Render pods in pairs (left col, right col) so heights stay balanced
+  for (let i = 0; i < podItems.length; i += 2) {
+    const leftItem = podItems[i];
+    const rightItem = podItems[i + 1] || null;
+    const rowH = Math.max(calcPodHeight(leftItem.pod), rightItem ? calcPodHeight(rightItem.pod) : 0);
+
+    if (curY + rowH > maxY && curY > 70) {
+      pageStreams.push(cv.toStream());
+      pageNum += 1;
+      subIdx += 1;
+      cv = newPage(pageNum, subIdx);
+      curY = 62;
+    }
+
+    const drawPodCard = (item, x0, y0) => {
+      const pod = item.pod;
+      const isMen = pod.sex === 'M';
+      const hdrFill = isMen ? '#1e3a5f' : '#5b3a6e';
+      const subFill = isMen ? '#e8f0fa' : '#f3eaf8';
+      const h = calcPodHeight(pod);
+
+      // Outer box
+      cv.rect(x0, y0, cardW, h, '#ffffff', '#334155', 0.8);
+      // Pod header banner
+      cv.rect(x0, y0, cardW, 22, hdrFill, '#1e293b', 0.7);
+      cv.text(`${pod.podLabel} (${pod.fighters.length})`, x0 + 6, y0 + 14.5, { font: 'F2', size: 9.2, color: '#ffffff' });
+      cv.text(`${pod.weightRange}  |  ${pod.abilityRange}`, x0 + cardW - 6, y0 + 14.5, { font: 'F2', size: 8, color: '#e2e8f0', align: 'right' });
+
+      // Table column headers
+      const thY = y0 + 22;
+      cv.rect(x0, thY, cardW, 15, subFill, '#94a3b8', 0.5);
+      const cName = x0 + 5;
+      const cWt = x0 + 148;
+      const cAb = x0 + 190;
+      const cFight = x0 + 224;
+      const cNotes = x0 + 294;
+      cv.text('Fighter', cName, thY + 10.5, { font: 'F2', size: 7.5, color: '#0f172a' });
+      cv.text('Weight', cWt, thY + 10.5, { font: 'F2', size: 7.5, color: '#0f172a' });
+      cv.text('Skill', cAb, thY + 10.5, { font: 'F2', size: 7.5, color: '#0f172a' });
+      cv.text('Assigned Fight', cFight, thY + 10.5, { font: 'F2', size: 7.5, color: '#0f172a' });
+      cv.text('No-Show / Swap', cNotes, thY + 10.5, { font: 'F2', size: 7.5, color: '#0f172a' });
+
+      pod.fighters.forEach((f, idx) => {
+        const ry = thY + 15 + idx * 18;
+        const rowFill = f.needsOtherSection ? '#fef2f2' : idx % 2 === 1 ? '#f8fafc' : '#ffffff';
+        cv.rect(x0, ry, cardW, 18, rowFill, '#cbd5e1', 0.45);
+        const guestTag = f.isGuest ? (f.guestSection ? ` [Guest ${f.guestSection}]` : ' [Guest]') : '';
+        const tag = `${f.isDouble ? ' [2x]' : ''}${guestTag}${f.needsOtherSection ? ' [Other Sec]' : ''}`;
+        cv.text(`${f.name}${tag}`, cName, ry + 12, { font: f.needsOtherSection ? 'F2' : 'F1', size: 8, color: f.needsOtherSection ? '#b91c1c' : '#0f172a', maxWidth: 138 });
+        const wtTxt = Number.isInteger(Number(f.weight)) ? `${f.weight} lb` : `${Number(f.weight).toFixed(1)} lb`;
+        cv.text(wtTxt, cWt, ry + 12, { font: 'F1', size: 7.8, color: '#1e293b' });
+        cv.text(Number(f.ability).toFixed(1), cAb + 4, ry + 12, { font: 'F2', size: 7.8, color: '#1e293b' });
+        cv.text((f.boutRefs || []).join(', '), cFight, ry + 12, { font: 'F1', size: 7.4, color: '#334155', maxWidth: 66 });
+        // Blank writable box for mat-side pencil notes
+        cv.rect(cNotes, ry + 3, cardW - (cNotes - x0) - 5, 12, '#ffffff', '#94a3b8', 0.5);
+      });
+    };
+
+    drawPodCard(leftItem, marginX, curY);
+    if (rightItem) drawPodCard(rightItem, marginX + cardW + colGap, curY);
+    curY += rowH + 10;
+  }
+
+  // Cross-section alert banner at bottom of last Ad-Hoc Pods page if any fighters are flagged
+  if (crossSectionFlags.length > 0) {
+    const boxY = Math.min(Math.max(curY + 2, PDF_PAGE_H - 68), PDF_PAGE_H - 68);
+    cv.rect(marginX, boxY, contentW, 44, '#fef2f2', '#dc2626', 0.9);
+    cv.text('FIND ANOTHER BOUT IN ANOTHER SECTION (No Appropriate In-Section Match):', marginX + 8, boxY + 13, { font: 'F2', size: 8, color: '#b91c1c' });
+    const summaryLine = crossSectionFlags
+      .map((cf) => `${cf.athlete.name} (${cf.athlete.sex}, ${cf.athlete.weight} lbs, Skill ${Number(cf.athlete.ability).toFixed(1)} - ${cf.reasons.join('/')})`)
+      .join('   |   ');
+    cv.text(summaryLine, marginX + 8, boxY + 27, { font: 'F1', size: 7.6, color: '#7f1d1d', maxWidth: contentW - 16 });
+    cv.text('Coordinate with another section instructor or bring in a matching guest opponent.', marginX + 8, boxY + 38, { font: 'F3', size: 7.2, color: '#991b1b' });
+  }
+
+  pageStreams.push(cv.toStream());
 }
 
 if (typeof module !== 'undefined' && module.exports) {

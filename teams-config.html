@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Configure PE 315 Combatives Tab</title>
+  <script src="https://res.cdn.office.net/teams-js/2.31.1/js/MicrosoftTeams.min.js" crossorigin="anonymous"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f8fafc;
+      color: #0f172a;
+      margin: 0;
+      padding: 24px;
+      line-height: 1.45;
+    }
+    .card {
+      max-width: 520px;
+      margin: 0 auto;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 10px;
+      padding: 20px 22px;
+    }
+    h1 { font-size: 18px; margin: 0 0 6px 0; }
+    p { font-size: 13px; color: #475569; margin: 0 0 16px 0; }
+    label { display: block; font-size: 12px; font-weight: 600; margin-bottom: 6px; }
+    input {
+      width: 100%;
+      padding: 9px 11px;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      font-size: 13px;
+      margin-bottom: 14px;
+    }
+    .note {
+      font-size: 12px;
+      background: #f1f5f9;
+      border-left: 3px solid #1e293b;
+      padding: 10px 12px;
+      border-radius: 6px;
+      color: #334155;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Pin PE 315 Combatives to This Channel</h1>
+    <p>Adds the PE 315 Matchmaker, Scoresheets, Gradebook, and Admin Hub directly to this Microsoft Teams channel.</p>
+
+    <label for="tab-name">Channel Tab Name</label>
+    <input id="tab-name" type="text" value="PE 315 Combatives" />
+
+    <div class="note">
+      Click <strong>Save</strong> below to finish adding this tab. Only members of this channel can see this tab.
+    </div>
+  </div>
+
+  <script>
+    (async function initTeamsConfig() {
+      const baseUrl = new URL("./", window.location.href).href;
+      const input = document.getElementById("tab-name");
+
+      if (window.microsoftTeams && window.microsoftTeams.app) {
+        try {
+          await window.microsoftTeams.app.initialize();
+          window.microsoftTeams.pages.config.registerOnSaveHandler((saveEvent) => {
+            const label = (input.value || "PE 315 Combatives").trim();
+            window.microsoftTeams.pages.config.setConfig({
+              entityId: "pe315-combatives-channel",
+              suggestedDisplayName: label,
+              contentUrl: baseUrl,
+              websiteUrl: baseUrl,
+            });
+            saveEvent.notifySuccess();
+          });
+          window.microsoftTeams.pages.config.setValidityState(true);
+        } catch (err) {
+          console.error("Teams config init error:", err);
+        }
+      }
+    })();
+  </script>
+</body>
+</html>

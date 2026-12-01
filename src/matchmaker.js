@@ -918,7 +918,269 @@ function evaluateMatchup(a, b, profileKey = 'balanced', learningState = null, gr
   };
 }
 
-function auditMatchups(matchups, byes = [], profileKey = 'balanced', gr2Context = null) {
+function findCrossSectionCandidates(roster = [], matchups = [], profileKey = 'balanced', gr2Context = null) {
+  const active = (roster || []).filter((s) => s && s.active !== false);
+  const bySex = { M: [], F: [] };
+  active.forEach((s) => {
+    const sx = normalizeSex(s.sex);
+    if (sx === 'M' || sx === 'F') {
+      bySex[sx].push({ ...s, sex: sx, ability: normalizeAbility(s.ability) });
+    }
+  });
+
+  // Map athleteId -> first assigned bout index + evaluation
+  const assignedMap = new Map();
+  (matchups || []).forEach((m, idx) => {
+    const ev = m.evaluation || evaluateMatchup(m.fighterA, m.fighterB, profileKey, null, gr2Context);
+    [m.fighterA, m.fighterB].forEach((f) => {
+      if (!assignedMap.has(f.id)) {
+        assignedMap.set(f.id, { matchIdx: idx, boutNumber: m.matchNumber || idx + 1, ev });
+      }
+    });
+  });
+
+  const CRITERIA_HIGH_CODES = new Set(['WEIGHT_EXCEEDS_NORM', 'ABILITY_LARGE_GAP', 'NOVICE_SAFETY', 'DOUBLE_DISADVANTAGE']);
+  const flagged = [];
+  const flaggedById = {};
+
+  ['M', 'F'].forEach((sx) => {
+    const pool = bySex[sx];
+    pool.forEach((athlete) => {
+      // External guests brought in from another section are already cross-section solutions
+      if (athlete.crossSectionGuest) return;
+      const others = pool.filter((o) => o.id !== athlete.id);
+      const assigned = assignedMap.get(athlete.id) || null;
+
+      if (others.length === 0) {
+        const entry = {
+          athlete,
+          reasons: ['sex'],
+          detail: `Only ${sx === 'M' ? 'male' : 'female'} fighter in this section — no same-sex opponent available`,
+          label: 'Find another bout in another section',
+          matchIdx: assigned ? assigned.matchIdx : null,
+          boutNumber: assigned ? assigned.boutNumber : null,
+        };
+        flagged.push(entry);
+        flaggedById[athlete.id] = entry;
+        return;
+      }
+
+      // Check whether ANY opponent in this section yields a clean match on weight & experience criteria
+      let hasAppropriateMatch = false;
+      let bestOpp = null;
+      let bestEv = null;
+      others.forEach((opp) => {
+        const ev = evaluateMatchup(athlete, opp, profileKey, null, gr2Context);
+        const hasCriteriaHigh = (ev.flags || []).some((fl) => CRITERIA_HIGH_CODES.has(fl.code));
+        if (!hasCriteriaHigh) hasAppropriateMatch = true;
+        if (!bestEv || ev.cost < bestEv.cost) {
+          bestEv = ev;
+          bestOpp = opp;
+        }
+      });
+
+      if (!hasAppropriateMatch && bestEv) {
+        const reasons = [];
+        const codes = new Set((bestEv.flags || []).map((f) => f.code));
+        if (codes.has('WEIGHT_EXCEEDS_NORM') || codes.has('DOUBLE_DISADVANTAGE')) reasons.push('weight');
+        if (codes.has('ABILITY_LARGE_GAP') || codes.has('NOVICE_SAFETY') || codes.has('DOUBLE_DISADVANTAGE')) reasons.push('experience');
+        if (reasons.length === 0) reasons.push('weight');
+        const reasonStr = reasons.join(' & ');
+        const detail = `No appropriate match in section on ${reasonStr} (closest: ${bestOpp.name}, Δ ${bestEv.weightDiff} lbs / ${bestEv.weightPct}%, Δ Skill ${bestEv.abilityDiff.toFixed(1)})`;
+        const entry = {
+          athlete,
+          reasons,
+          detail,
+          label: 'Find another bout in another section',
+          matchIdx: assigned ? assigned.matchIdx : null,
+          boutNumber: assigned ? assigned.boutNumber : null,
+        };
+        flagged.push(entry);
+        flaggedById[athlete.id] = entry;
+      }
+    });
+  });
+
+  return { flagged, flaggedById };
+}
+
+/**
+ * Group like sex, weight, and ability fighters into compact Ad-Hoc Substitution Pods (3-5 fighters)
+ * for easy mat-side swaps when a student does not show up. Strictly separates Men & Women.
+ */
+function buildAdHocSubstitutionGroups(matchups = [], roster = [], opts = {}) {
+  const filterSex = opts.filterSex || 'ALL';
+  const crossSectionIds = opts.crossSectionIds || new Set();
+
+  // Map athleteId -> assigned bout labels + double-fighter status
+  const boutRefsById = new Map();
+  const doubleIds = new Set();
+  const athleteById = new Map();
+
+  (roster || []).forEach((s) => {
+    if (s && s.active !== false) {
+      const sx = normalizeSex(s.sex);
+      if (sx) athleteById.set(s.id, { ...s, sex: sx, ability: normalizeAbility(s.ability) });
+    }
+  });
+
+  (matchups || []).forEach((m) => {
+    const boutNum = m.matchNumber || 0;
+    [
+      { f: m.fighterA, side: 'BLUE' },
+      { f: m.fighterB, side: 'GRAY' },
+    ].forEach(({ f, side }) => {
+      if (!f) return;
+      if (!athleteById.has(f.id)) {
+        athleteById.set(f.id, { ...f, sex: normalizeSex(f.sex) || m.sex, ability: normalizeAbility(f.ability) });
+      }
+      if (!boutRefsById.has(f.id)) boutRefsById.set(f.id, []);
+      boutRefsById.get(f.id).push(`#${boutNum} ${side}`);
+      if (m.doubleFighterId === f.id) doubleIds.add(f.id);
+    });
+  });
+
+  // Partition sorted fighters into balanced pods of 3-5 fighters, preferring splits at natural weight/ability gaps
+  const partitionIntoPods = (sorted) => {
+    const n = sorted.length;
+    if (n === 0) return [];
+    if (n <= 5) return [sorted];
+
+    const podCount = Math.max(2, Math.round(n / 4));
+    const baseSize = Math.floor(n / podCount);
+    const extra = n % podCount;
+    const pods = [];
+    let cursor = 0;
+
+    for (let p = 0; p < podCount; p++) {
+      const targetSize = baseSize + (p < extra ? 1 : 0);
+      if (p === podCount - 1) {
+        pods.push(sorted.slice(cursor));
+        break;
+      }
+      // Look +/-1 around target boundary to split on the largest combined weight+ability jump
+      const idealEnd = cursor + targetSize;
+      const minEnd = Math.max(cursor + 3, idealEnd - 1);
+      const maxEnd = Math.min(n - 3 * (podCount - p - 1), idealEnd + 1);
+      let bestEnd = idealEnd;
+      let bestGap = -1;
+      for (let cand = minEnd; cand <= maxEnd; cand++) {
+        if (cand <= cursor || cand >= n) continue;
+        const left = sorted[cand - 1];
+        const right = sorted[cand];
+        const wtGapPct = left.weight > 0 ? ((right.weight - left.weight) / left.weight) * 100 : 0;
+        const abGap = Math.abs(right.ability - left.ability) * 4;
+        const gap = wtGapPct + abGap;
+        if (gap > bestGap) {
+          bestGap = gap;
+          bestEnd = cand;
+        }
+      }
+      pods.push(sorted.slice(cursor, bestEnd));
+      cursor = bestEnd;
+    }
+    return pods.filter((pod) => pod.length > 0);
+  };
+
+  const divisions = [];
+  const podLetters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  const targetSexes = filterSex === 'M' ? ['M'] : filterSex === 'F' ? ['F'] : ['M', 'F'];
+
+  targetSexes.forEach((sx) => {
+    const divAthletes = Array.from(athleteById.values())
+      .filter((a) => a.sex === sx)
+      .sort((a, b) => a.weight - b.weight || a.ability - b.ability || a.name.localeCompare(b.name));
+    if (divAthletes.length === 0) return;
+
+    const rawPods = partitionIntoPods(divAthletes);
+    const pods = rawPods.map((members, idx) => {
+      const weights = members.map((m) => m.weight);
+      const abilities = members.map((m) => m.ability);
+      const minW = Math.min(...weights);
+      const maxW = Math.max(...weights);
+      const minA = Math.min(...abilities);
+      const maxA = Math.max(...abilities);
+      const fmtW = (w) => (Number.isInteger(w) ? String(w) : w.toFixed(1));
+      return {
+        podCode: `${sx === 'M' ? 'M' : 'W'}-${podLetters[idx] || idx + 1}`,
+        podLabel: `${sx === 'M' ? "Men's" : "Women's"} Pod ${podLetters[idx] || idx + 1}`,
+        sex: sx,
+        weightRange: minW === maxW ? `${fmtW(minW)} lbs` : `${fmtW(minW)}-${fmtW(maxW)} lbs`,
+        abilityRange: minA === maxA ? `Skill ${minA.toFixed(1)}` : `Skill ${minA.toFixed(1)}-${maxA.toFixed(1)}`,
+        fighters: members.map((m) => ({
+          id: m.id,
+          name: m.name,
+          sex: m.sex,
+          weight: m.weight,
+          ability: m.ability,
+          boutRefs: boutRefsById.get(m.id) || ['Standby'],
+          isDouble: doubleIds.has(m.id),
+          isGuest: Boolean(m.crossSectionGuest),
+          guestSection: m.guestSection || '',
+          needsOtherSection: crossSectionIds.has(m.id),
+        })),
+      };
+    });
+
+    divisions.push({
+      sex: sx,
+      title: sx === 'M' ? "Men's Division — Ad-Hoc Swap Pods" : "Women's Division — Ad-Hoc Swap Pods",
+      totalFighters: divAthletes.length,
+      pods,
+    });
+  });
+
+  return divisions;
+}
+
+/**
+ * Suggest a post-GR 1 ability adjustment (clamped 1.0-5.0, step 0.5) based on first bout result.
+ */
+function suggestPostGr1Ability(fighter, gr1Score, opponent = null, oppGr1Score = null) {
+  const cur = normalizeAbility(fighter?.ability);
+  const sc = normalizeScore(gr1Score);
+  if (sc === null) {
+    return { currentAbility: cur, suggestedAbility: cur, delta: 0, reason: 'Enter GR 1 score to evaluate' };
+  }
+  const oppSc = normalizeScore(oppGr1Score);
+  const margin = oppSc !== null ? sc - oppSc : null;
+  const oppAb = opponent ? normalizeAbility(opponent.ability) : cur;
+  const beatStronger = opponent && margin !== null && margin >= 10 && (oppAb > cur || opponent.weight >= fighter.weight + 8);
+  const lostToWeaker = opponent && margin !== null && margin <= -15 && oppAb <= cur;
+
+  let delta = 0;
+  let reason = 'Confirmed by GR 1 result';
+
+  if (sc >= 90 && (margin === null || margin >= 20) && beatStronger && cur <= 4.0) {
+    delta = 1.0;
+    reason = `Dominant GR 1 upset (${sc} pts${margin !== null ? `, +${margin} margin` : ''})`;
+  } else if (sc >= 85 || (margin !== null && margin >= 20) || beatStronger) {
+    delta = 0.5;
+    reason = sc >= 85
+      ? `Strong GR 1 performance (${sc} pts)`
+      : beatStronger
+      ? `Outperformed heavier/higher-rated opponent (+${margin} pts)`
+      : `Won GR 1 decisively (+${margin} pts)`;
+  } else if (sc <= 45 || (margin !== null && margin <= -25) || lostToWeaker) {
+    delta = -0.5;
+    reason = sc <= 45
+      ? `Low GR 1 score (${sc} pts)`
+      : lostToWeaker
+      ? `Outscored by equal/lower-rated opponent (${margin} pts)`
+      : `Large GR 1 loss margin (${margin} pts)`;
+  }
+
+  const suggested = normalizeAbility(cur + delta);
+  const actualDelta = Math.round((suggested - cur) * 10) / 10;
+  return {
+    currentAbility: cur,
+    suggestedAbility: suggested,
+    delta: actualDelta,
+    reason: actualDelta === 0 ? 'Confirmed by GR 1 result' : reason,
+  };
+}
+
+function auditMatchups(matchups, byes = [], profileKey = 'balanced', gr2Context = null, roster = null) {
   const issues = [];
   const athleteAppearances = new Map();
 
@@ -976,6 +1238,23 @@ function auditMatchups(matchups, byes = [], profileKey = 'balanced', gr2Context 
     }
   });
 
+  // Cross-section candidate detection: flag fighters with no appropriate match on sex, weight, or experience
+  const effectiveRoster = Array.isArray(roster) && roster.length > 0
+    ? roster
+    : [...Array.from(athleteAppearances.values()).map((x) => x.athlete), ...(byes || [])];
+  const { flagged: crossSectionFlags } = findCrossSectionCandidates(effectiveRoster, matchups, profileKey, gr2Context);
+  crossSectionFlags.forEach((cf) => {
+    issues.push({
+      severity: 'high',
+      code: 'FIND_OTHER_SECTION',
+      athleteId: cf.athlete.id,
+      athlete: cf.athlete,
+      matchIdx: cf.matchIdx,
+      boutNumber: cf.boutNumber,
+      message: `${cf.athlete.name}: Find another bout in another section — ${cf.detail}.`,
+    });
+  });
+
   (byes || []).forEach((b) => {
     issues.push({ severity: 'warning', code: 'UNMATCHED_STUDENT', matchIdx: null, boutNumber: null, message: `${b.name} (${b.sex === 'M' ? 'Male' : 'Female'}, ${b.weight} lbs) has no opponent.` });
   });
@@ -985,6 +1264,7 @@ function auditMatchups(matchups, byes = [], profileKey = 'balanced', gr2Context 
 
   return {
     issues,
+    crossSectionFlags,
     highCount: issues.filter((i) => i.severity === 'high').length,
     warningCount: issues.filter((i) => i.severity === 'warning').length,
     infoCount: issues.filter((i) => i.severity === 'info').length,
@@ -1223,7 +1503,11 @@ function generateMatchups(roster, options = {}) {
   const learningState = options.learningState || null;
   const gr2Context = options.gr2Context || null;
   const roundPrefix = gr2Context ? 'gr2' : 'gr1';
-  const activeStudents = (roster || []).filter((s) => s && s.active !== false);
+  const activeStudents = (roster || []).filter((s) => {
+    if (!s || s.active === false) return false;
+    if (s.crossSectionGuest && s.guestRound && s.guestRound !== 'both' && s.guestRound !== roundPrefix) return false;
+    return true;
+  });
 
   const men = [], women = [], invalid = [];
   for (const s of activeStudents) {
@@ -1254,7 +1538,7 @@ function generateMatchups(roster, options = {}) {
     doubleFighters: [...menRes.doubleFighters, ...womenRes.doubleFighters],
     byes,
     invalid,
-    audit: auditMatchups(combined, byes, profileKey, gr2Context),
+    audit: auditMatchups(combined, byes, profileKey, gr2Context, activeStudents),
   };
 }
 
@@ -1283,6 +1567,9 @@ if (typeof module !== 'undefined' && module.exports) {
     summarizeLearning,
     computePairCost,
     evaluateMatchup,
+    findCrossSectionCandidates,
+    buildAdHocSubstitutionGroups,
+    suggestPostGr1Ability,
     auditMatchups,
     normalizeScheduleAndDoubleTags,
     generateMatchups,

@@ -5,8 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Combatives PE Matchmaker — PE 315 GR 1 &amp; GR 2</title>
   <meta name="description" content="PE 315 Combatives matchmaker with GR 1 score entry, GR 2 performance-aware & rematch-avoiding matchmaking, issue flagging, drag-and-drop learning, and official landscape GR 1 & GR 2 scoresheets." />
-  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <script src="./vendor/tailwindcss.min.js"></script>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
   <style>
     :root {
       --background: #f8fafc; --card: #ffffff; --border: #e2e8f0; --foreground: #0f172a;
@@ -77,6 +76,22 @@
     .pe315-gr2-rubric p { margin: 1px 0; }
     .pe315-footer-warning { text-align: center; color: #dc2626; font-size: 10px; font-weight: 800; line-height: 1.2; margin-top: 3px; text-transform: uppercase; }
     .pe315-footer-bottom { display: flex; align-items: center; justify-content: space-between; font-size: 9px; margin-top: 2px; color: #111827; }
+    .pe315-adhoc-sub { font-size: 9.5px; color: #334155; font-style: italic; margin: 2px 0 8px 0; padding-bottom: 5px; border-bottom: 1.5px solid #0f172a; }
+    .pe315-adhoc-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; align-items: start; }
+    .pe315-adhoc-card { border: 1px solid #334155; background: #ffffff; break-inside: avoid; page-break-inside: avoid; }
+    .pe315-adhoc-hdr { display: flex; align-items: center; justify-content: space-between; padding: 4px 7px; font-size: 10px; font-weight: 800; color: #ffffff; }
+    .pe315-adhoc-hdr.is-men { background: #1e3a5f; }
+    .pe315-adhoc-hdr.is-women { background: #5b3a6e; }
+    .pe315-adhoc-hdr-meta { font-size: 9px; font-weight: 600; color: #e2e8f0; }
+    table.pe315-adhoc-table { width: 100%; border-collapse: collapse; font-size: 9.5px; }
+    table.pe315-adhoc-table th { text-align: left; padding: 3px 5px; font-size: 8.5px; font-weight: 700; border-bottom: 1px solid #94a3b8; color: #0f172a; }
+    table.pe315-adhoc-table.is-men th { background: #e8f0fa; }
+    table.pe315-adhoc-table.is-women th { background: #f3eaf8; }
+    table.pe315-adhoc-table td { padding: 3.5px 5px; border-bottom: 1px solid #cbd5e1; color: #0f172a; vertical-align: middle; }
+    table.pe315-adhoc-table tr:nth-child(even) td { background: #f8fafc; }
+    table.pe315-adhoc-table tr.is-flagged td { background: #fef2f2; color: #b91c1c; font-weight: 700; }
+    .pe315-adhoc-note-box { display: inline-block; width: 100%; height: 13px; border: 1px solid #94a3b8; background: #ffffff; }
+    .pe315-adhoc-alert { margin-top: 10px; border: 1.2px solid #dc2626; background: #fef2f2; padding: 6px 8px; font-size: 9px; color: #7f1d1d; }
 
     @media print {
       @page { size: letter landscape; margin: 0.22in; }
@@ -142,6 +157,9 @@
       </form>
 
       <form id="auth-register-form" class="hidden space-y-3">
+        <div class="rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs text-[var(--muted-foreground)]">
+          All new accounts start as <strong class="text-[var(--foreground)]">Pending Approval</strong>. A Course Director or Area Coordinator must approve your request before you can sign in.
+        </div>
         <div>
           <label for="auth-reg-name" class="block text-xs font-medium text-[var(--muted-foreground)] mb-1">Display Name (appears on Sheets &amp; Gradebook)</label>
           <input id="auth-reg-name" type="text" required placeholder="e.g., CPT Jordan Taylor" class="w-full px-3 py-2 rounded-md text-sm bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)]" />
@@ -157,15 +175,16 @@
           </div>
         </div>
         <div>
-          <label for="auth-reg-role" class="block text-xs font-medium text-[var(--muted-foreground)] mb-1">Account Role</label>
+          <label for="auth-reg-role" class="block text-xs font-medium text-[var(--muted-foreground)] mb-1">Requested Role (Admin assigns final role)</label>
           <select id="auth-reg-role" class="w-full px-3 py-2 rounded-md text-sm bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)]">
             <option value="instructor">Instructor (Own Sections &amp; Learning)</option>
-            <option value="course_director">Course Director (Admin — All-Course Analytics &amp; Queries)</option>
-            <option value="area_coordinator">Area Coordinator (Admin — All-Course Analytics &amp; Queries)</option>
+            <option value="course_director">Course Director (Admin — requires Admin approval)</option>
+            <option value="area_coordinator">Area Coordinator (Admin — requires Admin approval)</option>
           </select>
         </div>
         <div id="auth-reg-error" class="hidden text-xs font-medium text-[var(--error)]"></div>
-        <button type="submit" class="w-full py-2.5 px-4 rounded-md text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 transition cursor-pointer">Create Account &amp; Sign In</button>
+        <div id="auth-reg-success" class="hidden rounded-lg border border-[var(--success)] bg-[var(--background)] px-3 py-2.5 text-xs text-[var(--foreground)] space-y-1"></div>
+        <button type="submit" class="w-full py-2.5 px-4 rounded-md text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 transition cursor-pointer">Request Access (Requires Admin Approval)</button>
       </form>
     </div>
   </div>
@@ -274,6 +293,13 @@
               <div><label for="input-sex" class="block text-xs font-medium text-[var(--muted-foreground)] mb-1">Sex</label><select id="input-sex" required class="w-full px-2.5 py-2 rounded-md text-sm bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)]"><option value="M">Male (M)</option><option value="F">Female (F)</option></select></div>
               <div><label for="input-ability" class="block text-xs font-medium text-[var(--muted-foreground)] mb-1">Ability (1–5)</label><select id="input-ability" class="w-full px-2.5 py-2 rounded-md text-sm bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)] font-mono tabular-nums"><option value="1">1.0 (Novice)</option><option value="1.5">1.5</option><option value="2">2.0</option><option value="2.5">2.5</option><option value="3" selected>3.0 (Default)</option><option value="3.5">3.5</option><option value="4">4.0</option><option value="4.5">4.5</option><option value="5">5.0 (Advanced)</option></select></div>
             </div>
+            <div class="pt-1 space-y-2">
+              <label class="inline-flex items-center gap-2 text-xs text-[var(--muted-foreground)] cursor-pointer"><input id="input-cross-section-guest" type="checkbox" class="accent-[var(--primary)]" /><span>Imported from another section (bout only — excluded from section final grades)</span></label>
+              <div id="guest-fields-wrap" class="hidden grid grid-cols-2 gap-2.5 p-2.5 rounded-lg bg-[var(--background)] border border-[var(--border)]">
+                <div><label for="input-guest-section" class="block text-[11px] font-medium text-[var(--muted-foreground)] mb-1">Home Section / Origin</label><input id="input-guest-section" type="text" placeholder="e.g., M3 or Go B / T1" class="w-full px-2.5 py-1.5 rounded-md text-xs bg-[var(--card)] text-[var(--foreground)] border border-[var(--border)]" /></div>
+                <div><label for="input-guest-round" class="block text-[11px] font-medium text-[var(--muted-foreground)] mb-1">Applies To</label><select id="input-guest-round" class="w-full px-2 py-1.5 rounded-md text-xs bg-[var(--card)] text-[var(--foreground)] border border-[var(--border)]"><option value="both" selected>GR 1 &amp; GR 2</option><option value="gr1">GR 1 Only</option><option value="gr2">GR 2 Only</option></select></div>
+              </div>
+            </div>
             <button id="btn-submit-student" type="submit" class="w-full py-2 px-4 rounded-md text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer">Add to Roster</button>
           </form>
         </div>
@@ -316,9 +342,31 @@
       </div>
 
       <div id="issues-panel" class="hidden bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-3">
-        <div class="flex flex-wrap items-center justify-between gap-2"><div class="flex flex-wrap items-center gap-2"><h3 class="text-sm font-semibold text-[var(--foreground)]">Pre-Sheet Issue Check</h3><span id="issues-badge" class="text-xs font-semibold px-2.5 py-0.5 rounded-full border"></span></div><button id="btn-fix-first-last" type="button" class="hidden px-2.5 py-1 rounded text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer">Auto-Schedule Double Fighter First &amp; Last</button></div>
+        <div class="flex flex-wrap items-center justify-between gap-2"><div class="flex flex-wrap items-center gap-2"><h3 class="text-sm font-semibold text-[var(--foreground)]">Pre-Sheet Issue Check</h3><span id="issues-badge" class="text-xs font-semibold px-2.5 py-0.5 rounded-full border"></span></div><div class="flex flex-wrap items-center gap-2"><button id="btn-toggle-guest-import" type="button" class="px-2.5 py-1 rounded text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer">+ Import Cross-Section Fighter</button><button id="btn-fix-first-last" type="button" class="hidden px-2.5 py-1 rounded text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer">Auto-Schedule Double Fighter First &amp; Last</button></div></div>
         <div id="issues-list" class="space-y-2"></div>
         <div id="double-fighter-controls" class="hidden pt-2 border-t border-[var(--border)] flex flex-wrap items-center gap-3 text-xs"></div>
+      </div>
+
+      <div id="cross-section-import-panel" class="hidden bg-[var(--card)] border border-[var(--primary)] rounded-xl p-4 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-semibold text-[var(--foreground)]">Import Fighter From Another Section</h3>
+            <p id="guest-import-subtitle" class="text-xs text-[var(--muted-foreground)]">Bring in an external opponent for this GR with their home section, sex, weight, and ability. They appear on bouts &amp; sheets (tagged with their home section) without entering your section's final gradebook.</p>
+          </div>
+          <button id="btn-close-guest-import" type="button" class="text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] underline cursor-pointer">Close</button>
+        </div>
+        <form id="gr-guest-import-form" class="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+          <div class="sm:col-span-3"><label for="gr-guest-name" class="block text-[11px] font-medium text-[var(--muted-foreground)] mb-1">Full Name</label><input id="gr-guest-name" type="text" required placeholder="e.g., CDT Taylor Grant" class="w-full px-2.5 py-1.5 rounded-md text-xs bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)]" /></div>
+          <div class="sm:col-span-2"><label for="gr-guest-section" class="block text-[11px] font-medium text-[var(--muted-foreground)] mb-1">Home Section</label><input id="gr-guest-section" type="text" required placeholder="e.g., M3 / Go B" class="w-full px-2.5 py-1.5 rounded-md text-xs bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)]" /></div>
+          <div class="sm:col-span-2"><label for="gr-guest-sex" class="block text-[11px] font-medium text-[var(--muted-foreground)] mb-1">Sex</label><select id="gr-guest-sex" required class="w-full px-2 py-1.5 rounded-md text-xs bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)]"><option value="M">Male (M)</option><option value="F">Female (F)</option></select></div>
+          <div class="sm:col-span-1"><label for="gr-guest-weight" class="block text-[11px] font-medium text-[var(--muted-foreground)] mb-1">Weight</label><input id="gr-guest-weight" type="number" step="0.5" min="50" max="450" required placeholder="165" class="w-full px-2 py-1.5 rounded-md text-xs font-mono bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)]" /></div>
+          <div class="sm:col-span-2"><label for="gr-guest-ability" class="block text-[11px] font-medium text-[var(--muted-foreground)] mb-1">Ability (1–5)</label><select id="gr-guest-ability" class="w-full px-2 py-1.5 rounded-md text-xs font-mono bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)]"><option value="1">1.0</option><option value="1.5">1.5</option><option value="2">2.0</option><option value="2.5">2.5</option><option value="3" selected>3.0</option><option value="3.5">3.5</option><option value="4">4.0</option><option value="4.5">4.5</option><option value="5">5.0</option></select></div>
+          <div class="sm:col-span-2"><label for="gr-guest-round" class="block text-[11px] font-medium text-[var(--muted-foreground)] mb-1">Applies To</label><select id="gr-guest-round" class="w-full px-2 py-1.5 rounded-md text-xs bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)]"><option value="gr1">GR 1 Only</option><option value="gr2">GR 2 Only</option><option value="both">GR 1 &amp; GR 2</option></select></div>
+          <div class="sm:col-span-12 flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div id="gr-guest-list" class="flex flex-wrap items-center gap-1.5 text-xs"></div>
+            <button type="submit" class="px-3.5 py-1.5 rounded-md text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer">Import &amp; Re-Pair Round</button>
+          </div>
+        </form>
       </div>
 
       <div id="learning-panel" class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-2.5">
@@ -348,8 +396,8 @@
 
     <section id="panel-gr1-scores" class="hidden space-y-4">
       <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div><h2 class="text-base font-bold text-[var(--foreground)]">Enter GR 1 Scores</h2><p class="text-xs text-[var(--muted-foreground)] mt-0.5">Enter Total Score (0–100) directly or Grappling (0–80) + Hour of Power (0–20) to auto-sum. Double-fighters automatically keep their <strong>highest score</strong>.</p></div>
-        <div class="flex flex-wrap items-center gap-2 shrink-0"><button id="btn-fill-sample-scores" type="button" class="px-3 py-1.5 rounded-md text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer">Fill Sample GR 1 Scores</button><button id="btn-export-scores-csv" type="button" class="px-3 py-1.5 rounded-md text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer">Export Scores CSV</button><button id="btn-build-gr2-from-scores" type="button" class="px-4 py-1.5 rounded-md text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer">Build GR 2 Matchups &rarr;</button></div>
+        <div><h2 class="text-base font-bold text-[var(--foreground)]">Enter GR 1 Scores &amp; Adjust Post-GR 1 Ability</h2><p class="text-xs text-[var(--muted-foreground)] mt-0.5">Enter Total Score (0–100) or Grappling (0–80) + Hour of Power (0–20). Update any fighter's <strong>ability level</strong> right here based on their first bout result before building GR 2.</p></div>
+        <div class="flex flex-wrap items-center gap-2 shrink-0"><button id="btn-fill-sample-scores" type="button" class="px-3 py-1.5 rounded-md text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer">Fill Sample GR 1 Scores</button><button id="btn-apply-suggested-abilities" type="button" class="px-3 py-1.5 rounded-md text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer">Apply Suggested Abilities</button><button id="btn-export-scores-csv" type="button" class="px-3 py-1.5 rounded-md text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer">Export Scores CSV</button><button id="btn-build-gr2-from-scores" type="button" class="px-4 py-1.5 rounded-md text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer">Build GR 2 Matchups &rarr;</button></div>
       </div>
       <div id="scores-summary-bar" class="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <div class="bg-[var(--card)] border border-[var(--border)] rounded-lg p-3"><div class="text-xs text-[var(--muted-foreground)]">Fighters Scored</div><div id="sc-sum-count" class="text-lg font-bold font-mono tabular-nums mt-0.5">0 / 0</div></div>
@@ -359,8 +407,8 @@
       </div>
       <div id="scores-bouts-container" class="space-y-3"></div>
       <div id="scores-official-panel" class="hidden bg-[var(--card)] border border-[var(--border)] rounded-xl overflow-hidden">
-        <div class="px-4 py-3 border-b border-[var(--border)]"><h3 class="text-sm font-semibold text-[var(--foreground)]">Official GR 1 Scores Used for GR 2 Matchmaking</h3><p class="text-xs text-[var(--muted-foreground)]">Populates the <strong>GR 1 score</strong> box on GR 2 sheets and drives Round 2 pairing.</p></div>
-        <div class="overflow-x-auto"><table class="w-full text-left border-collapse text-xs"><thead><tr class="border-b border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]"><th class="py-2 px-3 font-medium">Name</th><th class="py-2 px-3 font-medium">Sex</th><th class="py-2 px-3 font-medium">Weight</th><th class="py-2 px-3 font-medium">Ability</th><th class="py-2 px-3 font-medium">Bout Score(s)</th><th class="py-2 px-3 font-medium">Official GR 1 Score</th><th class="py-2 px-3 font-medium">Grade</th></tr></thead><tbody id="scores-official-tbody" class="divide-y divide-[var(--border)]"></tbody></table></div>
+        <div class="px-4 py-3 border-b border-[var(--border)]"><h3 class="text-sm font-semibold text-[var(--foreground)]">Official GR 1 Scores &amp; Post-GR 1 Ability Ratings Used for GR 2</h3><p class="text-xs text-[var(--muted-foreground)]">Populates the <strong>GR 1 score</strong> box on GR 2 sheets and uses updated ability ratings to drive Round 2 matchmaking.</p></div>
+        <div class="overflow-x-auto"><table class="w-full text-left border-collapse text-xs"><thead><tr class="border-b border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]"><th class="py-2 px-3 font-medium">Name</th><th class="py-2 px-3 font-medium">Sex</th><th class="py-2 px-3 font-medium">Weight</th><th class="py-2 px-3 font-medium">Post-GR 1 Ability</th><th class="py-2 px-3 font-medium">Bout Score(s)</th><th class="py-2 px-3 font-medium">Official GR 1 Score</th><th class="py-2 px-3 font-medium">Grade</th></tr></thead><tbody id="scores-official-tbody" class="divide-y divide-[var(--border)]"></tbody></table></div>
       </div>
     </section>
 
@@ -382,9 +430,11 @@
           <div><label for="sheet-date" class="block text-xs font-medium text-[var(--muted-foreground)] mb-1">Date</label><input id="sheet-date" type="date" class="w-full px-2.5 py-1.5 rounded-md text-xs sm:text-sm bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)] font-mono" /></div>
         </div>
         <div class="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[var(--border)]">
-          <div class="flex flex-wrap items-center gap-4 text-xs text-[var(--muted-foreground)]">
+          <div class="flex flex-wrap items-center gap-3.5 text-xs text-[var(--muted-foreground)]">
             <label class="inline-flex items-center gap-1.5">Division:<select id="sheet-filter" class="px-2 py-1 rounded bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)] text-xs"><option value="ALL">All Approved</option><option value="M">Men's Only</option><option value="F">Women's Only</option></select></label>
-            <label id="sheet-ability-toggle-wrap" class="inline-flex items-center gap-1.5 cursor-pointer"><input id="sheet-show-ability" type="checkbox" class="accent-[var(--primary)]" />Show ability in shaded corner box</label>
+            <label class="inline-flex items-center gap-1.5">Blank Ad-Hoc Sheets:<select id="sheet-blank-pages" class="px-2 py-1 rounded bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)] text-xs font-mono"><option value="2" selected>2 Blank</option><option value="3">3 Blank</option><option value="4">4 Blank</option><option value="0">0</option></select></label>
+            <label class="inline-flex items-center gap-1.5 cursor-pointer"><input id="sheet-include-adhoc" type="checkbox" checked class="accent-[var(--primary)]" />Include Ad-Hoc Pods Sheet</label>
+            <label id="sheet-ability-toggle-wrap" class="inline-flex items-center gap-1.5 cursor-pointer"><input id="sheet-show-ability" type="checkbox" class="accent-[var(--primary)]" />Show ability in shaded box</label>
             <span id="sheets-page-count" class="font-mono font-semibold text-[var(--foreground)]"></span>
           </div>
           <div class="flex flex-wrap items-center gap-2">
@@ -654,6 +704,41 @@
         </div>
       </div>
 
+      <!-- User Access Control (Approve Pending, Assign Role, Revoke/Restore Access & Audit Log) -->
+      <div id="admin-users-panel" class="bg-[var(--card)] border border-[var(--border)] rounded-xl overflow-hidden">
+        <div class="px-4 py-3 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div class="flex flex-wrap items-center gap-2">
+              <h3 class="text-sm font-semibold text-[var(--foreground)]">User Access Control &amp; Approvals</h3>
+              <span id="admin-pending-badge" class="hidden px-2 py-0.5 rounded-full text-[11px] font-bold border border-[var(--warning)] text-[var(--warning)] bg-[var(--background)]">0 Pending</span>
+            </div>
+            <p class="text-xs text-[var(--muted-foreground)]">Approve new access requests, manage roles, or revoke access instantly (historical bout &amp; grade records are preserved).</p>
+          </div>
+          <div class="flex items-center gap-2">
+            <span id="admin-users-summary" class="text-xs font-mono text-[var(--muted-foreground)]"></span>
+            <button id="btn-toggle-audit-log" type="button" class="px-2.5 py-1 rounded text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer">Audit Log &#9662;</button>
+          </div>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr class="border-b border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]">
+                <th class="py-2 px-3 font-medium">User</th>
+                <th class="py-2 px-3 font-medium">Status</th>
+                <th class="py-2 px-3 font-medium">Role</th>
+                <th class="py-2 px-3 font-medium">Approval / Audit</th>
+                <th class="py-2 px-3 font-medium text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="admin-users-tbody" class="divide-y divide-[var(--border)]"></tbody>
+          </table>
+        </div>
+        <div id="admin-audit-drawer" class="hidden border-t border-[var(--border)] bg-[var(--background)]/60 p-3 space-y-2">
+          <div class="text-xs font-semibold text-[var(--foreground)]">Recent Access Audit Log</div>
+          <div id="admin-audit-list" class="space-y-1 max-h-48 overflow-y-auto text-[11px] font-mono text-[var(--muted-foreground)]"></div>
+        </div>
+      </div>
+
       <!-- All Saved Sections Directory (All Instructors) -->
       <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl overflow-hidden">
         <div class="px-4 py-3 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
@@ -674,10 +759,10 @@
   </div>
 
   <div id="print-only-container" class="hidden"></div>
-  <script src="./src/matchmaker.js?v=20261128-4"></script>
-  <script src="./src/xlsxExporter.js?v=20261128-4"></script>
-  <script src="./src/pdfExporter.js?v=20261128-4"></script>
-  <script src="./src/adminAnalytics.js?v=20261128-4"></script>
-  <script src="./src/app.js?v=20261128-4"></script>
+  <script src="./src/matchmaker.js?v=20261201-6"></script>
+  <script src="./src/xlsxExporter.js?v=20261201-6"></script>
+  <script src="./src/pdfExporter.js?v=20261201-6"></script>
+  <script src="./src/adminAnalytics.js?v=20261201-6"></script>
+  <script src="./src/app.js?v=20261201-6"></script>
 </body>
 </html>

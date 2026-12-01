@@ -82,6 +82,9 @@ const state = {
   sheetInstructor: '',
   sheetSection: 'M1',
   sheetShowAbility: false,
+  sheetIncludeAdHoc: true,
+  sheetBlankPages: 2,
+  guestImportOpen: false,
   searchQuery: '',
   rosterSexFilter: 'ALL',
 };
@@ -93,7 +96,7 @@ function getGr2ScoreMap() { return buildGr2ScoreMap(state.gr2.matchups, state.gr
 function getFinalGradeRows() {
   const gr1Ctx = getGr1Context();
   const gr2Map = getGr2ScoreMap();
-  return state.roster.map((student) =>
+  return state.roster.filter((s) => !s.crossSectionGuest).map((student) =>
     computeFinalGradeRow(
       student,
       gr1Ctx.bestBreakdown[student.id] || null,
@@ -227,6 +230,8 @@ function saveState() {
       oddMode: state.oddMode,
       sheetCourse: state.sheetCourse,
       sheetShowAbility: state.sheetShowAbility,
+      sheetIncludeAdHoc: state.sheetIncludeAdHoc,
+      sheetBlankPages: state.sheetBlankPages,
       updatedAt: new Date().toISOString(),
     };
   }
@@ -281,6 +286,8 @@ function loadContextSection(sectionRecord = null) {
     state.sheetInstructor = rec.ownerDisplayName || ownerName;
     state.sheetSection = secVal;
     state.sheetShowAbility = Boolean(rec.sheetShowAbility);
+    state.sheetIncludeAdHoc = rec.sheetIncludeAdHoc !== false;
+    state.sheetBlankPages = rec.sheetBlankPages !== undefined ? Number(rec.sheetBlankPages) : 2;
     if (state.gr1.matchups.length > 0) refreshRoundAudit('gr1');
     if (state.gr2.matchups.length > 0) refreshRoundAudit('gr2');
   } else {
@@ -293,6 +300,8 @@ function loadContextSection(sectionRecord = null) {
     state.sheetCourse = 'PE 315';
     state.sheetInstructor = ownerName;
     state.sheetSection = secVal;
+    state.sheetIncludeAdHoc = true;
+    state.sheetBlankPages = 2;
   }
 
   syncContextBarUI();
@@ -366,18 +375,50 @@ function updateHeaderCounts() {
   document.getElementById('tab-count-gr2-review').textContent = state.gr2.matchups.length;
   document.getElementById('tab-count-gr2-sheets').textContent = state.gr2.matchups.filter((m) => m.approved).length;
   document.getElementById('tab-count-gr2-scores').textContent = `${scored2}/${active.length}`;
-  document.getElementById('tab-count-final-grades').textContent = `${gradedFinal}/${state.roster.length}`;
+  document.getElementById('tab-count-final-grades').textContent = `${gradedFinal}/${fgRows.length}`;
   const adminCountEl = document.getElementById('tab-count-admin');
-  if (adminCountEl && db) adminCountEl.textContent = Object.keys(db.sections || {}).length;
+  if (adminCountEl && db) {
+    const pendingUsers = (db.users || []).filter((u) => getUserStatus(u) === 'pending').length;
+    adminCountEl.textContent = pendingUsers > 0 ? `${pendingUsers} pending` : String(Object.keys(db.sections || {}).length);
+  }
   const learnPill = document.getElementById('header-learning-pill');
   if (state.learning.editCount > 0) { learnPill.classList.remove('hidden'); document.getElementById('header-learning-text').textContent = `Learned from ${state.learning.editCount} edit${state.learning.editCount === 1 ? '' : 's'}`; }
   else learnPill.classList.add('hidden');
+}
+
+function getActiveRosterForRound(roundKey) {
+  return state.roster.filter((s) => {
+    if (!s || s.active === false) return false;
+    if (s.crossSectionGuest && s.guestRound && s.guestRound !== 'both' && s.guestRound !== roundKey) return false;
+    return true;
+  });
+}
+
+function updateAthleteAbility(studentId, newAbilityVal, isPostGr1 = false) {
+  const s = state.roster.find((x) => x.id === studentId);
+  if (!s) return false;
+  const nextAb = normalizeAbility(newAbilityVal);
+  if (isPostGr1 && s.preGr1Ability === undefined && Number(s.ability) !== nextAb) {
+    s.preGr1Ability = normalizeAbility(s.ability);
+  }
+  s.ability = nextAb;
+  // Sync updated ability into active matchup fighter snapshots
+  ['gr1', 'gr2'].forEach((rk) => {
+    state[rk].matchups.forEach((m) => {
+      if (m.fighterA && m.fighterA.id === studentId) m.fighterA = { ...m.fighterA, ability: nextAb, preGr1Ability: s.preGr1Ability };
+      if (m.fighterB && m.fighterB.id === studentId) m.fighterB = { ...m.fighterB, ability: nextAb, preGr1Ability: s.preGr1Ability };
+    });
+    if (state[rk].matchups.length > 0) refreshRoundAudit(rk);
+  });
+  saveState();
+  return true;
 }
 
 function renderRoster() {
   updateHeaderCounts();
   const ctx = getGr1Context(), tbody = document.getElementById('roster-tbody'), empty = document.getElementById('roster-empty');
   const q = state.searchQuery.trim().toLowerCase();
+  const { flaggedById } = findCrossSectionCandidates(state.roster, state.gr1.matchups, state.profile);
   const filtered = state.roster.filter((s) => (state.rosterSexFilter === 'ALL' || s.sex === state.rosterSexFilter) && (!q || s.name.toLowerCase().includes(q)));
   filtered.sort((a, b) => (a.sex === b.sex ? a.weight - b.weight : a.sex === 'M' ? -1 : 1));
   if (state.roster.length === 0) { tbody.innerHTML = ''; empty.classList.remove('hidden'); return; }
@@ -387,13 +428,23 @@ function renderRoster() {
   tbody.innerHTML = filtered.map((s) => {
     const isActive = s.active !== false, gr1Score = ctx.officialScores[s.id];
     const abilityOptions = [1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5].map((v) => `<option value="${v}" ${Number(s.ability) === v ? 'selected' : ''}>${v.toFixed(1)}</option>`).join('');
+    const guestBadge = s.crossSectionGuest
+      ? `<span class="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-[var(--secondary)] text-[var(--foreground)] border border-[var(--border)]">Guest${s.guestSection ? ` · ${escHtml(s.guestSection)}` : ''}${s.guestRound && s.guestRound !== 'both' ? ` (${s.guestRound.toUpperCase()})` : ''}</span>`
+      : '';
+    const csFlag = flaggedById[s.id];
+    const csBadge = csFlag
+      ? `<div class="mt-0.5"><span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold border border-[var(--error)] text-[var(--error)] bg-[var(--background)]" title="${escHtml(csFlag.detail)}">Find another bout in another section</span></div>`
+      : '';
+    const preAbNote = s.preGr1Ability !== undefined && Number(s.preGr1Ability) !== Number(s.ability)
+      ? `<span class="ml-1 text-[10px] font-mono text-[var(--muted-foreground)]" title="Adjusted after GR 1">(was ${Number(s.preGr1Ability).toFixed(1)})</span>`
+      : '';
     return `
       <tr class="${isActive ? '' : 'opacity-50'} hover:bg-[var(--background)]/60 transition">
         <td class="py-2.5 px-3"><input type="checkbox" data-toggle-id="${escHtml(s.id)}" ${isActive ? 'checked' : ''} class="accent-[var(--primary)] w-4 h-4 cursor-pointer" /></td>
-        <td class="py-2.5 px-3 font-medium text-[var(--foreground)]">${escHtml(s.name)}</td>
+        <td class="py-2.5 px-3 font-medium text-[var(--foreground)]"><div>${escHtml(s.name)}${guestBadge}</div>${csBadge}</td>
         <td class="py-2.5 px-3"><span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)]">${s.sex === 'M' ? 'Male (M)' : 'Female (F)'}</span></td>
         <td class="py-2.5 px-3 font-mono tabular-nums text-[var(--foreground)]">${formatWeight(s.weight)}</td>
-        <td class="py-2.5 px-3"><select data-ability-id="${escHtml(s.id)}" class="px-2 py-1 rounded text-xs font-mono tabular-nums bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)] cursor-pointer">${abilityOptions}</select></td>
+        <td class="py-2.5 px-3 whitespace-nowrap"><select data-ability-id="${escHtml(s.id)}" class="px-2 py-1 rounded text-xs font-mono tabular-nums bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)] cursor-pointer">${abilityOptions}</select>${preAbNote}</td>
         <td class="py-2.5 px-3 font-mono tabular-nums text-xs">${gr1Score !== undefined ? `<strong>${gr1Score}</strong> (${getLetterGrade(gr1Score)})` : '<span class="text-[var(--muted-foreground)]">—</span>'}</td>
         <td class="py-2.5 px-3 text-right whitespace-nowrap space-x-2"><button type="button" data-edit-id="${escHtml(s.id)}" class="text-xs text-[var(--link)] hover:underline cursor-pointer">Edit</button><button type="button" data-delete-id="${escHtml(s.id)}" class="text-xs text-[var(--error)] hover:underline cursor-pointer">Remove</button></td>
       </tr>`;
@@ -403,6 +454,10 @@ function renderRoster() {
 function resetStudentForm() {
   document.getElementById('edit-student-id').value = ''; document.getElementById('input-name').value = '';
   document.getElementById('input-weight').value = ''; document.getElementById('input-sex').value = 'M'; document.getElementById('input-ability').value = '3';
+  document.getElementById('input-cross-section-guest').checked = false;
+  document.getElementById('input-guest-section').value = '';
+  document.getElementById('input-guest-round').value = 'both';
+  document.getElementById('guest-fields-wrap').classList.add('hidden');
   document.getElementById('form-title').textContent = 'Add Student'; document.getElementById('btn-submit-student').textContent = 'Add to Roster'; document.getElementById('btn-cancel-edit').classList.add('hidden');
 }
 
@@ -410,6 +465,11 @@ function startEditStudent(id) {
   const s = state.roster.find((x) => x.id === id); if (!s) return;
   document.getElementById('edit-student-id').value = s.id; document.getElementById('input-name').value = s.name;
   document.getElementById('input-weight').value = s.weight; document.getElementById('input-sex').value = s.sex; document.getElementById('input-ability').value = String(normalizeAbility(s.ability));
+  const isGuest = Boolean(s.crossSectionGuest);
+  document.getElementById('input-cross-section-guest').checked = isGuest;
+  document.getElementById('input-guest-section').value = s.guestSection || '';
+  document.getElementById('input-guest-round').value = s.guestRound || 'both';
+  document.getElementById('guest-fields-wrap').classList.toggle('hidden', !isGuest);
   document.getElementById('form-title').textContent = 'Edit Student'; document.getElementById('btn-submit-student').textContent = 'Save Changes'; document.getElementById('btn-cancel-edit').classList.remove('hidden'); document.getElementById('input-name').focus();
 }
 
@@ -424,7 +484,7 @@ function refreshRoundAudit(roundKey) {
     m.doubleFighterId = dfId;
     if (dfId) { if (!seen.has(dfId)) { seen.add(dfId); m.doubleSlot = 'first'; } else m.doubleSlot = 'last'; } else m.doubleSlot = null;
   });
-  rnd.audit = auditMatchups(rnd.matchups, rnd.byes, state.profile, gr2Ctx);
+  rnd.audit = auditMatchups(rnd.matchups, rnd.byes, state.profile, gr2Ctx, getActiveRosterForRound(roundKey));
   updateHeaderCounts();
 }
 
@@ -478,10 +538,30 @@ function undoLastSwap() {
   showToast('Undid last manual change and restored previous learning state.');
 }
 
+function renderCrossSectionImportPanel(rKey) {
+  const panel = document.getElementById('cross-section-import-panel');
+  panel.classList.toggle('hidden', !state.guestImportOpen);
+  const guestRoundSel = document.getElementById('gr-guest-round');
+  if (guestRoundSel && !panel.dataset.userPickedRound) {
+    guestRoundSel.value = rKey;
+  }
+  const guests = state.roster.filter((s) => s.crossSectionGuest);
+  const listEl = document.getElementById('gr-guest-list');
+  if (guests.length === 0) {
+    listEl.innerHTML = `<span class="text-[var(--muted-foreground)]">No cross-section guests imported yet.</span>`;
+  } else {
+    listEl.innerHTML = `<span class="text-[var(--muted-foreground)] font-medium">Imported guests:</span>` + guests.map((g) => `
+      <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[var(--secondary)] text-[var(--foreground)] border border-[var(--border)]">
+        <strong>${escHtml(g.name)}</strong> (${g.sex}, ${formatWeightShort(g.weight)} lb, Skill ${Number(g.ability).toFixed(1)}${g.guestSection ? ` · Sec ${escHtml(g.guestSection)}` : ''})
+        <button type="button" data-remove-guest-id="${escHtml(g.id)}" class="text-[var(--error)] font-bold hover:opacity-75 cursor-pointer" title="Remove guest">&times;</button>
+      </span>`).join('');
+  }
+}
+
 function renderIssuesPanel(rnd, rKey) {
   const panel = document.getElementById('issues-panel'), badge = document.getElementById('issues-badge'), list = document.getElementById('issues-list');
   const fixBtn = document.getElementById('btn-fix-first-last'), dfControls = document.getElementById('double-fighter-controls');
-  if (rnd.matchups.length === 0 && rnd.byes.length === 0) { panel.classList.add('hidden'); return; }
+  if (rnd.matchups.length === 0 && rnd.byes.length === 0) { panel.classList.add('hidden'); renderCrossSectionImportPanel(rKey); return; }
   panel.classList.remove('hidden');
 
   const { issues, highCount, warningCount, actionableCount, needsFirstLastFix } = rnd.audit;
@@ -493,13 +573,21 @@ function renderIssuesPanel(rnd, rKey) {
   list.innerHTML = issues.length === 0
     ? `<div class="text-xs text-[var(--muted-foreground)]">No flags detected. Ready for approval.</div>`
     : issues.map((iss) => {
-        const sevLabel = iss.severity === 'high' ? 'FLAG' : iss.severity === 'warning' ? 'WARN' : 'INFO';
+        const isCrossSec = iss.code === 'FIND_OTHER_SECTION';
+        const sevLabel = isCrossSec ? 'OTHER SEC' : iss.severity === 'high' ? 'FLAG' : iss.severity === 'warning' ? 'WARN' : 'INFO';
         const sevClass = iss.severity === 'high' ? 'text-[var(--error)] border-[var(--error)]' : iss.severity === 'warning' ? 'text-[var(--warning)] border-[var(--warning)]' : 'text-[var(--foreground)] border-[var(--border)]';
-        const jumpBtn = iss.matchIdx !== null ? `<button type="button" data-jump-bout="${iss.matchIdx}" class="text-xs text-[var(--link)] hover:underline shrink-0 cursor-pointer">Jump to Fight #${iss.boutNumber}</button>` : '';
-        return `<div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs"><div class="flex items-start sm:items-center gap-2 min-w-0"><span class="px-1.5 py-0.5 rounded border text-[11px] font-bold font-mono shrink-0 ${sevClass}">${sevLabel}</span><span class="text-[var(--foreground)]">${escHtml(iss.message)}</span></div>${jumpBtn}</div>`;
+        const actions = [];
+        if (isCrossSec && iss.athleteId) {
+          actions.push(`<button type="button" data-import-for-athlete="${escHtml(iss.athleteId)}" class="px-2 py-0.5 rounded border border-[var(--primary)] bg-[var(--secondary)] text-[var(--foreground)] font-semibold hover:opacity-85 shrink-0 cursor-pointer">+ Import Opponent</button>`);
+        }
+        if (iss.matchIdx !== null && iss.matchIdx !== undefined) {
+          actions.push(`<button type="button" data-jump-bout="${iss.matchIdx}" class="text-xs text-[var(--link)] hover:underline shrink-0 cursor-pointer">Jump to Fight #${iss.boutNumber}</button>`);
+        }
+        return `<div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border ${isCrossSec ? 'border-[var(--error)]' : 'border-[var(--border)]'} bg-[var(--background)] px-3 py-2 text-xs"><div class="flex items-start sm:items-center gap-2 min-w-0"><span class="px-1.5 py-0.5 rounded border text-[11px] font-bold font-mono shrink-0 ${sevClass}">${sevLabel}</span><span class="text-[var(--foreground)]">${escHtml(iss.message)}</span></div><div class="flex items-center gap-2 shrink-0">${actions.join('')}</div></div>`;
       }).join('');
 
   const selectors = [];
+  const activePool = getActiveRosterForRound(rKey);
   const buildDfPicker = (sex, label, pool) => {
     if (state.oddMode !== 'double' || pool.length < 3 || pool.length % 2 === 0) return;
     const currentDf = rnd.matchups.find((m) => m.sex === sex && m.doubleFighterId);
@@ -507,9 +595,10 @@ function renderIssuesPanel(rnd, rKey) {
     const options = pool.slice().sort((a, b) => a.weight - b.weight).map((s) => `<option value="${escHtml(s.id)}" ${s.id === currentId ? 'selected' : ''}>${escHtml(s.name)} (${formatWeight(s.weight)}, Skill ${s.ability.toFixed(1)})</option>`).join('');
     selectors.push(`<label class="inline-flex flex-wrap items-center gap-2 text-[var(--muted-foreground)]"><span>${label} ${rnd.label} Double-Fighter (First &amp; Last):</span><select data-change-double-sex="${sex}" class="px-2 py-1 rounded bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)] text-xs cursor-pointer">${options}</select></label>`);
   };
-  buildDfPicker('M', "Men's", state.roster.filter((s) => s.active !== false && s.sex === 'M'));
-  buildDfPicker('F', "Women's", state.roster.filter((s) => s.active !== false && s.sex === 'F'));
+  buildDfPicker('M', "Men's", activePool.filter((s) => s.sex === 'M'));
+  buildDfPicker('F', "Women's", activePool.filter((s) => s.sex === 'F'));
   if (selectors.length > 0) { dfControls.innerHTML = selectors.join(''); dfControls.classList.remove('hidden'); } else dfControls.classList.add('hidden');
+  renderCrossSectionImportPanel(rKey);
 }
 
 function renderLearningPanel() {
@@ -548,11 +637,11 @@ function renderReviewPanel() {
 
   document.getElementById('review-round-heading').textContent = isGr2 ? 'GR 2 Matchup Review & Approval' : 'GR 1 Matchup Review & Approval';
   document.getElementById('review-round-subtitle').textContent = isGr2
-    ? 'Built from weight, sex, ability, GR 1 scores, rematch avoidance, double-fighter rotation, and learned preferences.'
+    ? 'Built from weight, sex, post-GR 1 ability, GR 1 scores, rematch avoidance, double-fighter rotation, and learned preferences.'
     : 'Initial matchups built from weight, sex, ability, grappling norms, and learned preferences.';
   document.getElementById('btn-rebuild-round').textContent = isGr2 ? 'Regenerate GR 2' : 'Regenerate GR 1';
   document.getElementById('review-round-actions').innerHTML = isGr2
-    ? `<button type="button" id="btn-jump-scores-from-gr2" class="px-3 py-1.5 rounded-md text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer">&larr; Edit GR 1 Scores</button>`
+    ? `<button type="button" id="btn-jump-scores-from-gr2" class="px-3 py-1.5 rounded-md text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer">&larr; Edit GR 1 Scores &amp; Ability</button>`
     : `<button type="button" id="btn-jump-scores-from-gr1" class="px-3 py-1.5 rounded-md text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer">Go to GR 1 Scores &rarr;</button>`;
   document.getElementById('btn-jump-scores-from-gr2')?.addEventListener('click', () => switchTab('gr1-scores'));
   document.getElementById('btn-jump-scores-from-gr1')?.addEventListener('click', () => switchTab('gr1-scores'));
@@ -603,6 +692,7 @@ function renderReviewPanel() {
   const scoreStat = isGr2 && scorePairs.length ? ` · Avg Δ GR 1: ${(scorePairs.reduce((s, x) => s + x.evaluation.scoreDiff, 0) / scorePairs.length).toFixed(1)} pts` : '';
   document.getElementById('matchup-inline-stats').textContent = `Avg Δ Wt: ${avgWt} lbs (${avgPct}%) · Avg Δ Skill: ${avgAb}${scoreStat}`;
 
+  const crossSecSet = new Set((rnd.audit.crossSectionFlags || []).map((cf) => cf.athlete.id));
   const visible = rnd.matchups.map((m, idx) => ({ m, idx })).filter(({ m }) => state.divFilter === 'ALL' || m.sex === state.divFilter);
   container.innerHTML = visible.length
     ? visible.map(({ m, idx }) => {
@@ -615,12 +705,20 @@ function renderReviewPanel() {
           const isSelected = state.swapSelection && state.swapSelection.matchIdx === idx && state.swapSelection.side === side;
           const isWrongSex = state.swapSelection && state.swapSelection.athlete.sex !== fighter.sex;
           const isDouble = m.doubleFighterId === fighter.id, gr1Sc = isGr2 && gr1Ctx ? gr1Ctx.officialScores[fighter.id] : undefined;
+          const needsOtherSec = crossSecSet.has(fighter.id);
+          const guestPill = fighter.crossSectionGuest
+            ? `<span class="px-1.5 py-0.5 rounded bg-[var(--secondary)] text-[var(--foreground)] border border-[var(--border)] font-semibold text-[10px]">Guest${fighter.guestSection ? ` · ${escHtml(fighter.guestSection)}` : ''}</span>`
+            : '';
+          const otherSecPill = needsOtherSec
+            ? `<div class="mt-1"><span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold border border-[var(--error)] text-[var(--error)] bg-[var(--card)]">Find another bout in another section</span></div>`
+            : '';
           const stateCls = isSelected ? 'border-[var(--primary)] ring-2 ring-[var(--primary)]' : isWrongSex ? 'opacity-40 cursor-not-allowed border-[var(--border)]' : 'border-[var(--border)] hover:border-[var(--primary)]';
           return `
             <div class="fighter-slot flex-1 rounded-lg border bg-[var(--background)] p-3 transition ${stateCls}" draggable="true" data-slot-match="${idx}" data-slot-side="${side}" data-slot-sex="${fighter.sex}">
-              <div class="flex items-center justify-between gap-2"><span class="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--muted-foreground)]"><span class="font-mono tracking-tighter opacity-70">&#8942;&#8942;</span>${cornerLabel}${isDouble ? `<span class="px-1.5 py-0.5 rounded bg-[var(--secondary)] text-[var(--foreground)] font-semibold text-[11px]">2&times; Fighter</span>` : ''}</span><span class="text-xs font-mono tabular-nums text-[var(--muted-foreground)]">Skill ${fighter.ability.toFixed(1)}</span></div>
+              <div class="flex items-center justify-between gap-2"><span class="inline-flex flex-wrap items-center gap-1.5 text-xs font-semibold text-[var(--muted-foreground)]"><span class="font-mono tracking-tighter opacity-70">&#8942;&#8942;</span>${cornerLabel}${isDouble ? `<span class="px-1.5 py-0.5 rounded bg-[var(--secondary)] text-[var(--foreground)] font-semibold text-[11px]">2&times; Fighter</span>` : ''}${guestPill}</span><span class="text-xs font-mono tabular-nums text-[var(--muted-foreground)]">Skill ${fighter.ability.toFixed(1)}</span></div>
               <div class="text-sm font-semibold text-[var(--foreground)] mt-1 truncate">${escHtml(fighter.name)}</div>
               <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-1 text-xs font-mono tabular-nums text-[var(--muted-foreground)]"><span class="text-[var(--foreground)] font-medium">${formatWeight(fighter.weight)}</span><span>&middot;</span><span>${formatSexLabel(fighter.sex)}</span>${isGr2 ? `<span>&middot;</span><span class="${gr1Sc !== undefined ? 'text-[var(--foreground)] font-semibold' : 'text-[var(--warning)]'}">GR 1: ${gr1Sc !== undefined ? `${gr1Sc} (${getLetterGrade(gr1Sc)})` : 'Missing'}</span>` : ''}</div>
+              ${otherSecPill}
             </div>`;
         };
 
@@ -632,7 +730,7 @@ function renderReviewPanel() {
           <div id="bout-card-${idx}" class="bg-[var(--card)] border ${cardBorder} rounded-xl p-3.5 sm:p-4 space-y-3 transition">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="flex flex-wrap items-center gap-2"><span class="text-xs font-bold font-mono tabular-nums px-2 py-0.5 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)]">FIGHT #${m.matchNumber}</span><span class="text-xs font-medium text-[var(--foreground)]">${formatDivisionLabel(m.sex)}</span>${doubleBanner}${rematchPill}${m.modified && !m.approved ? `<span class="text-xs px-2 py-0.5 rounded bg-[var(--background)] border border-[var(--border)] text-[var(--muted-foreground)]">Edited</span>` : ''}</div>
-              <div class="flex flex-wrap items-center gap-2"><span class="text-xs font-mono tabular-nums text-[var(--muted-foreground)]">&Delta; ${ev.weightDiff} lbs (${ev.weightPct}%) &middot; &Delta; Skill ${ev.abilityDiff.toFixed(1)}${scoreGapTxt}</span><span class="text-xs font-semibold px-2 py-0.5 rounded border ${ratingStyle}">${ratingText}</span><button type="button" data-approve-idx="${idx}" class="px-2.5 py-1 rounded-md text-xs font-semibold border transition cursor-pointer ${m.approved ? 'bg-[var(--success)] text-white border-[var(--success)]' : 'bg-[var(--secondary)] text-[var(--secondary-foreground)] border-[var(--border)] hover:border-[var(--primary)]'}">${m.approved ? 'Approved ✓' : 'Approve'}</button></div>
+              <div class="flex flex-wrap items-center gap-2"><span class="text-xs font-mono tabular-nums text-[var(--muted-foreground)]">&Delta; ${ev.weightDiff} lbs (${ev.weightPct}%) &middot; &Delta; Skill ${ev.abilityDiff.toFixed(1)}${scoreGapTxt}</span><span class="text-xs font-semibold px-2 py-0.5 rounded border ${ratingStyle}">${ratingText}</span><button type="button" data-approve-idx="${idx}" class="px-2.5 py-1 rounded-md text-xs font-semibold border transition cursor-pointer ${m.approved ? 'bg-[var(--success)] text-white border-[var(--success)]' : 'bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] hover:border-[var(--primary)]'}">${m.approved ? 'Approved ✓' : 'Approve'}</button></div>
             </div>
             <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">${renderSlot(m.fighterA, 'fighterA', 'BLUE Corner')}<div class="text-center text-xs font-bold text-[var(--muted-foreground)] px-1">VS</div>${renderSlot(m.fighterB, 'fighterB', 'GRAY Corner')}</div>
             <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--muted-foreground)] pt-1.5 border-t border-[var(--border)]"><span class="${hasHigh ? 'text-[var(--error)] font-medium' : hasWarn ? 'text-[var(--warning)]' : ''}">${escHtml(ev.notes.join(' · '))}</span><div class="flex items-center gap-2"><button type="button" data-move-bout="${idx}" data-move-dir="-1" ${idx === 0 ? 'disabled' : ''} class="px-1.5 py-0.5 rounded border border-[var(--border)] bg-[var(--background)] disabled:opacity-30 cursor-pointer">&uarr;</button><button type="button" data-move-bout="${idx}" data-move-dir="1" ${idx === rnd.matchups.length - 1 ? 'disabled' : ''} class="px-1.5 py-0.5 rounded border border-[var(--border)] bg-[var(--background)] disabled:opacity-30 cursor-pointer">&darr;</button></div></div>
@@ -643,14 +741,29 @@ function renderReviewPanel() {
   const visibleByes = rnd.byes.filter((b) => state.divFilter === 'ALL' || b.sex === state.divFilter);
   if (visibleByes.length > 0) {
     byesContainer.classList.remove('hidden');
-    byesList.innerHTML = visibleByes.map((b) => `<div class="px-3 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] text-xs flex items-center gap-2"><span class="font-semibold text-[var(--foreground)]">${escHtml(b.name)}</span><span class="text-[var(--muted-foreground)] font-mono">${formatWeight(b.weight)} &middot; ${formatSexLabel(b.sex)} &middot; Skill ${b.ability.toFixed(1)}</span></div>`).join('');
+    byesList.innerHTML = visibleByes.map((b) => `<div class="px-3 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] text-xs flex flex-wrap items-center gap-2"><span class="font-semibold text-[var(--foreground)]">${escHtml(b.name)}</span><span class="text-[var(--muted-foreground)] font-mono">${formatWeight(b.weight)} &middot; ${formatSexLabel(b.sex)} &middot; Skill ${b.ability.toFixed(1)}</span>${crossSecSet.has(b.id) ? '<span class="px-1.5 py-0.5 rounded text-[10px] font-semibold border border-[var(--error)] text-[var(--error)]">Find another bout in another section</span>' : ''}</div>`).join('');
   } else byesContainer.classList.add('hidden');
+}
+
+function renderOfficialGr1Table() {
+  const ctx = getGr1Context(), active = getActiveRosterForRound('gr1');
+  const officialTbody = document.getElementById('scores-official-tbody');
+  if (!officialTbody) return;
+  const sortedRoster = active.slice().sort((a, b) => (a.sex === b.sex ? (ctx.officialScores[b.id] ?? -1) - (ctx.officialScores[a.id] ?? -1) : a.sex === 'M' ? -1 : 1));
+  officialTbody.innerHTML = sortedRoster.map((s) => {
+    const allScores = ctx.allBoutScoresByAthlete[s.id] || [], offScore = ctx.officialScores[s.id], isDf = ctx.priorDoubleFighterIds.has(s.id);
+    const abilityOpts = [1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5].map((v) => `<option value="${v}" ${Number(s.ability) === v ? 'selected' : ''}>${v.toFixed(1)}</option>`).join('');
+    const preNote = s.preGr1Ability !== undefined && Number(s.preGr1Ability) !== Number(s.ability)
+      ? `<span class="ml-1 text-[10px] font-mono text-[var(--link)]">(was ${Number(s.preGr1Ability).toFixed(1)})</span>`
+      : '';
+    return `<tr><td class="py-2 px-3 font-medium text-[var(--foreground)]">${escHtml(s.name)} ${isDf ? '<span class="ml-1 text-[11px] px-1.5 py-0.5 rounded bg-[var(--secondary)]">2&times;</span>' : ''}${s.crossSectionGuest ? `<span class="ml-1 text-[10px] px-1.5 py-0.5 rounded bg-[var(--secondary)] border border-[var(--border)]">Guest${s.guestSection ? ` · ${escHtml(s.guestSection)}` : ''}</span>` : ''}</td><td class="py-2 px-3">${s.sex}</td><td class="py-2 px-3 font-mono">${formatWeight(s.weight)}</td><td class="py-2 px-3 whitespace-nowrap"><select data-post-gr1-ability="${escHtml(s.id)}" class="px-1.5 py-0.5 rounded text-xs font-mono bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)] cursor-pointer">${abilityOpts}</select>${preNote}</td><td class="py-2 px-3 font-mono text-[var(--muted-foreground)]">${allScores.length ? allScores.join(', ') : '—'}</td><td class="py-2 px-3 font-mono font-bold text-[var(--foreground)]">${offScore !== undefined ? offScore : '—'}</td><td class="py-2 px-3 font-mono font-bold">${getLetterGrade(offScore)}</td></tr>`;
+  }).join('');
 }
 
 function renderScoresPanel() {
   updateHeaderCounts();
-  const container = document.getElementById('scores-bouts-container'), officialPanel = document.getElementById('scores-official-panel'), officialTbody = document.getElementById('scores-official-tbody');
-  const ctx = getGr1Context(), active = state.roster.filter((s) => s.active !== false);
+  const container = document.getElementById('scores-bouts-container'), officialPanel = document.getElementById('scores-official-panel');
+  const ctx = getGr1Context(), active = getActiveRosterForRound('gr1');
   const scoredValues = active.map((s) => ctx.officialScores[s.id]).filter((v) => v !== undefined);
   document.getElementById('sc-sum-count').textContent = `${scoredValues.length} / ${active.length}`;
   if (scoredValues.length > 0) {
@@ -665,12 +778,23 @@ function renderScoresPanel() {
 
   container.innerHTML = state.gr1.matchups.map((m) => {
     const sc = state.gr1BoutScores[m.id] || {};
-    const renderFighterInput = (f, sideKey, colorLabel) => {
-      const gVal = sc[`grap${sideKey}`] ?? '', hVal = sc[`hop${sideKey}`] ?? '', tVal = sc[`score${sideKey}`] ?? '', isDf = m.doubleFighterId === f.id;
+    const renderFighterInput = (f, opp, sideKey, oppSideKey, colorLabel) => {
+      const rosterStu = state.roster.find((s) => s.id === f.id) || f;
+      const gVal = sc[`grap${sideKey}`] ?? '', hVal = sc[`hop${sideKey}`] ?? '', tVal = sc[`score${sideKey}`] ?? '', oppTVal = sc[`score${oppSideKey}`] ?? '';
+      const isDf = m.doubleFighterId === f.id;
+      const curAb = normalizeAbility(rosterStu.ability);
+      const abOpts = [1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5].map((v) => `<option value="${v}" ${curAb === v ? 'selected' : ''}>${v.toFixed(1)}</option>`).join('');
+      const sug = suggestPostGr1Ability(rosterStu, tVal, opp, oppTVal);
+      const sugBtn = sug.delta !== 0
+        ? `<button type="button" data-apply-ability-id="${escHtml(f.id)}" data-apply-ability-val="${sug.suggestedAbility}" title="${escHtml(sug.reason)}" class="px-1.5 py-0.5 rounded text-[10px] font-semibold border border-[var(--primary)] bg-[var(--secondary)] text-[var(--foreground)] hover:opacity-85 cursor-pointer">Suggest ${sug.suggestedAbility.toFixed(1)} (${sug.delta > 0 ? '+' : ''}${sug.delta.toFixed(1)})</button>`
+        : '';
+      const preBadge = rosterStu.preGr1Ability !== undefined && Number(rosterStu.preGr1Ability) !== curAb
+        ? `<span class="text-[10px] font-mono text-[var(--link)]">was ${Number(rosterStu.preGr1Ability).toFixed(1)}</span>`
+        : '';
       return `
         <div class="flex-1 rounded-lg border border-[var(--border)] bg-[var(--background)] p-3 space-y-2">
           <div class="flex items-center justify-between gap-2">
-            <div class="min-w-0"><span class="text-xs font-bold text-[var(--muted-foreground)]">${colorLabel}</span>${isDf ? `<span class="ml-1.5 text-[11px] font-semibold px-1.5 py-0.5 rounded bg-[var(--secondary)] text-[var(--foreground)]">2&times; (${m.doubleSlot === 'first' ? '1st' : 'Last'})</span>` : ''}<div class="text-sm font-semibold text-[var(--foreground)] truncate">${escHtml(f.name)}</div><div class="text-xs font-mono text-[var(--muted-foreground)]">${formatWeight(f.weight)} &middot; ${formatSexLabel(f.sex)} &middot; Skill ${f.ability.toFixed(1)}</div></div>
+            <div class="min-w-0"><span class="text-xs font-bold text-[var(--muted-foreground)]">${colorLabel}</span>${isDf ? `<span class="ml-1.5 text-[11px] font-semibold px-1.5 py-0.5 rounded bg-[var(--secondary)] text-[var(--foreground)]">2&times; (${m.doubleSlot === 'first' ? '1st' : 'Last'})</span>` : ''}${rosterStu.crossSectionGuest ? `<span class="ml-1.5 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[var(--secondary)] border border-[var(--border)]">Guest${rosterStu.guestSection ? ` · ${escHtml(rosterStu.guestSection)}` : ''}</span>` : ''}<div class="text-sm font-semibold text-[var(--foreground)] truncate">${escHtml(f.name)}</div><div class="text-xs font-mono text-[var(--muted-foreground)]">${formatWeight(f.weight)} &middot; ${formatSexLabel(f.sex)}</div></div>
             <div class="text-right shrink-0"><div class="text-[11px] text-[var(--muted-foreground)] uppercase">Grade</div><div id="grade-${escHtml(m.id)}-${sideKey}" class="text-base font-extrabold font-mono text-[var(--foreground)]">${getLetterGrade(tVal)}</div></div>
           </div>
           <div class="grid grid-cols-3 gap-2 pt-1.5 border-t border-[var(--border)]">
@@ -678,17 +802,17 @@ function renderScoresPanel() {
             <label class="block"><span class="block text-[11px] text-[var(--muted-foreground)]">Hr of Power (0–20)</span><input type="number" min="0" max="20" step="1" value="${escHtml(hVal)}" placeholder="—" data-score-bout="${escHtml(m.id)}" data-score-field="hop${sideKey}" data-score-side="${sideKey}" class="w-full mt-0.5 px-2 py-1 rounded text-xs font-mono bg-[var(--card)] text-[var(--foreground)] border border-[var(--border)]" /></label>
             <label class="block"><span class="block text-[11px] font-semibold text-[var(--foreground)]">Total (0–100)</span><input type="number" min="0" max="100" step="1" value="${escHtml(tVal)}" placeholder="0–100" data-score-bout="${escHtml(m.id)}" data-score-field="score${sideKey}" data-score-side="${sideKey}" class="w-full mt-0.5 px-2 py-1 rounded text-xs font-mono font-bold bg-[var(--card)] text-[var(--foreground)] border border-[var(--primary)]" /></label>
           </div>
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[var(--border)] text-xs">
+            <label class="inline-flex items-center gap-1.5 text-[var(--muted-foreground)]"><span>Post-GR 1 Ability:</span><select data-post-gr1-ability="${escHtml(f.id)}" class="px-1.5 py-0.5 rounded text-xs font-mono bg-[var(--card)] text-[var(--foreground)] border border-[var(--border)] cursor-pointer">${abOpts}</select>${preBadge}</label>
+            <span id="sug-${escHtml(m.id)}-${sideKey}">${sugBtn}</span>
+          </div>
         </div>`;
     };
-    return `<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5 space-y-2.5"><div class="flex flex-wrap items-center justify-between gap-2"><div class="flex items-center gap-2"><span class="text-xs font-bold font-mono px-2 py-0.5 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)]">GR 1 FIGHT #${m.matchNumber}</span><span class="text-xs text-[var(--muted-foreground)]">${formatDivisionLabel(m.sex)}</span></div></div><div class="flex flex-col md:flex-row gap-2.5">${renderFighterInput(m.fighterA, 'A', 'BLUE Corner')}${renderFighterInput(m.fighterB, 'B', 'GRAY Corner')}</div></div>`;
+    return `<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5 space-y-2.5"><div class="flex flex-wrap items-center justify-between gap-2"><div class="flex items-center gap-2"><span class="text-xs font-bold font-mono px-2 py-0.5 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)]">GR 1 FIGHT #${m.matchNumber}</span><span class="text-xs text-[var(--muted-foreground)]">${formatDivisionLabel(m.sex)}</span></div></div><div class="flex flex-col md:flex-row gap-2.5">${renderFighterInput(m.fighterA, m.fighterB, 'A', 'B', 'BLUE Corner')}${renderFighterInput(m.fighterB, m.fighterA, 'B', 'A', 'GRAY Corner')}</div></div>`;
   }).join('');
 
   officialPanel.classList.remove('hidden');
-  const sortedRoster = active.slice().sort((a, b) => (a.sex === b.sex ? (ctx.officialScores[b.id] ?? -1) - (ctx.officialScores[a.id] ?? -1) : a.sex === 'M' ? -1 : 1));
-  officialTbody.innerHTML = sortedRoster.map((s) => {
-    const allScores = ctx.allBoutScoresByAthlete[s.id] || [], offScore = ctx.officialScores[s.id], isDf = ctx.priorDoubleFighterIds.has(s.id);
-    return `<tr><td class="py-2 px-3 font-medium text-[var(--foreground)]">${escHtml(s.name)} ${isDf ? '<span class="ml-1 text-[11px] px-1.5 py-0.5 rounded bg-[var(--secondary)]">2&times;</span>' : ''}</td><td class="py-2 px-3">${s.sex}</td><td class="py-2 px-3 font-mono">${formatWeight(s.weight)}</td><td class="py-2 px-3 font-mono">${s.ability.toFixed(1)}</td><td class="py-2 px-3 font-mono text-[var(--muted-foreground)]">${allScores.length ? allScores.join(', ') : '—'}</td><td class="py-2 px-3 font-mono font-bold text-[var(--foreground)]">${offScore !== undefined ? offScore : '—'}</td><td class="py-2 px-3 font-mono font-bold">${getLetterGrade(offScore)}</td></tr>`;
-  }).join('');
+  renderOfficialGr1Table();
 }
 
 function buildPe315FighterTable(fighter, sideClass, colorLabel, isGr2, gr1ScoreVal, doubleNote = '') {
@@ -727,12 +851,14 @@ function buildGradeScaleTable() {
 function buildPe315BoutBlock(matchup, grLabel, isGr2, gr1Scores) {
   const fightNum = matchup ? String(matchup.matchNumber) : '', fighterA = matchup ? matchup.fighterA : null, fighterB = matchup ? matchup.fighterB : null;
   const scA = isGr2 && fighterA && gr1Scores ? gr1Scores[fighterA.id] : null, scB = isGr2 && fighterB && gr1Scores ? gr1Scores[fighterB.id] : null;
-  let noteA = '', noteB = '';
-  if (matchup && matchup.doubleFighterId) {
-    const txt = `2x FIGHT (${matchup.doubleSlot === 'first' ? 'FIRST BOUT' : 'LAST BOUT'}) — Keeps highest score`;
-    if (fighterA && fighterA.id === matchup.doubleFighterId) noteA = txt;
-    if (fighterB && fighterB.id === matchup.doubleFighterId) noteB = txt;
-  }
+  const buildNote = (fighter, isDouble) => {
+    const parts = [];
+    if (isDouble) parts.push(`2x FIGHT (${matchup.doubleSlot === 'first' ? 'FIRST BOUT' : 'LAST BOUT'}) — Keeps highest score`);
+    if (fighter && fighter.crossSectionGuest) parts.push(`CROSS-SECTION GUEST${fighter.guestSection ? ` (Home Sec: ${fighter.guestSection})` : ''}`);
+    return parts.join(' | ');
+  };
+  const noteA = matchup ? buildNote(fighterA, Boolean(matchup.doubleFighterId && fighterA && fighterA.id === matchup.doubleFighterId)) : '';
+  const noteB = matchup ? buildNote(fighterB, Boolean(matchup.doubleFighterId && fighterB && fighterB.id === matchup.doubleFighterId)) : '';
   return `<div class="pe315-bout-row"><div class="pe315-left-rail"><div class="pe315-fight-num-box"><div class="pe315-fight-num-label">FIGHT<br/>#</div><div class="pe315-fight-num-val">${escHtml(fightNum)}</div></div><div class="pe315-vertical-gr">${escHtml(grLabel)}</div></div><div class="pe315-main-grid">${buildPe315FighterTable(fighterA, 'side-blue', 'BLUE', isGr2, scA, noteA)}<div class="pe315-vs-col">VS</div>${buildPe315FighterTable(fighterB, 'side-gray', 'GRAY', isGr2, scB, noteB)}</div>${buildGradeScaleTable()}</div>`;
 }
 
@@ -743,6 +869,69 @@ function formatDisplayDate(iso) {
   return `${Number(parts[2])} ${months[Number(parts[1]) - 1] || parts[1]} ${parts[0]}`;
 }
 
+function buildAdHocPodsPagesMarkup(divisions, crossSectionFlags, meta) {
+  const podItems = [];
+  (divisions || []).forEach((div) => (div.pods || []).forEach((pod) => podItems.push(pod)));
+  if (podItems.length === 0) return [];
+
+  const pages = [];
+  const PODS_PER_PAGE = 6;
+  for (let start = 0; start < podItems.length; start += PODS_PER_PAGE) {
+    const slice = podItems.slice(start, start + PODS_PER_PAGE);
+    const isLast = start + PODS_PER_PAGE >= podItems.length;
+    const pageNum = meta.startPageNum + Math.floor(start / PODS_PER_PAGE);
+    const cardsHtml = slice.map((pod) => {
+      const cls = pod.sex === 'M' ? 'is-men' : 'is-women';
+      const rowsHtml = pod.fighters.map((f) => {
+        const guestTag = f.isGuest ? (f.guestSection ? ` [Guest ${escHtml(f.guestSection)}]` : ' [Guest]') : '';
+        const tag = `${f.isDouble ? ' [2x]' : ''}${guestTag}${f.needsOtherSection ? ' [Other Sec]' : ''}`;
+        return `<tr class="${f.needsOtherSection ? 'is-flagged' : ''}"><td>${escHtml(f.name)}${tag}</td><td style="font-family:monospace;">${formatWeightShort(f.weight)} lb</td><td style="font-family:monospace;font-weight:700;">${Number(f.ability).toFixed(1)}</td><td style="font-family:monospace;font-size:8.5px;">${escHtml((f.boutRefs || []).join(', '))}</td><td style="width:78px;"><span class="pe315-adhoc-note-box"></span></td></tr>`;
+      }).join('');
+      return `
+        <div class="pe315-adhoc-card">
+          <div class="pe315-adhoc-hdr ${cls}"><span>${escHtml(pod.podLabel)} (${pod.fighters.length})</span><span class="pe315-adhoc-hdr-meta">${escHtml(pod.weightRange)} &middot; ${escHtml(pod.abilityRange)}</span></div>
+          <table class="pe315-adhoc-table ${cls}">
+            <thead><tr><th>Fighter</th><th>Weight</th><th>Skill</th><th>Assigned Fight</th><th>No-Show / Swap</th></tr></thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>`;
+    }).join('');
+
+    const alertHtml = isLast && crossSectionFlags.length > 0
+      ? `<div class="pe315-adhoc-alert"><strong>FIND ANOTHER BOUT IN ANOTHER SECTION (No Appropriate In-Section Match):</strong> ${escHtml(crossSectionFlags.map((cf) => `${cf.athlete.name} (${cf.athlete.sex}, ${formatWeightShort(cf.athlete.weight)} lbs, Skill ${Number(cf.athlete.ability).toFixed(1)} — ${cf.reasons.join('/')})`).join('  |  '))}</div>`
+      : '';
+
+    pages.push(`
+      <section class="pe315-page">
+        <div class="pe315-header">
+          <div class="pe315-course" style="font-size:16px;">${meta.course} &mdash; AD-HOC SWAP PODS</div>
+          <div class="pe315-meta">
+            <span class="pe315-meta-field">INSTRUCTOR:<span class="pe315-meta-val" style="min-width:105px;">${meta.instructor}</span></span>
+            <span class="pe315-meta-field">SECTION:<span class="pe315-meta-val" style="min-width:55px;">${meta.section}</span></span>
+            <span class="pe315-meta-field">GO:<span class="pe315-meta-val" style="min-width:40px;">${meta.goVal}</span></span>
+            <span class="pe315-meta-field">DATE:<span class="pe315-meta-val" style="min-width:80px;">${meta.dateStr}</span></span>
+          </div>
+          <div class="pe315-gr-big" style="font-size:22px;">${escHtml(meta.grLabel)}</div>
+        </div>
+        <div class="pe315-adhoc-sub">Grouped by Sex, Weight &amp; Ability for fast mat-side substitutions when a student does not show up. Strictly keep swaps within the same sex.</div>
+        <div class="pe315-adhoc-grid">${cardsHtml}</div>
+        ${alertHtml}
+        <div class="pe315-footer-bottom" style="margin-top:8px;"><span style="width:140px;font-weight:700;font-size:8.5px;color:#475569;">NO-SHOW BACKUP SHEET</span><span style="font-weight:700;">Page ${pageNum} (Ad-Hoc Pods)</span><span style="width:140px;text-align:right;font-style:italic;font-size:8.5px;">PE 315 Mat-Side Reference</span></div>
+      </section>`);
+  }
+  return pages;
+}
+
+function getSheetAdHocContext(matchups, roundKey) {
+  const rnd = state[roundKey];
+  const crossSectionFlags = rnd.audit.crossSectionFlags || [];
+  const crossSectionIds = new Set(crossSectionFlags.map((cf) => cf.athlete.id));
+  const adHocGroups = state.sheetIncludeAdHoc
+    ? buildAdHocSubstitutionGroups(matchups, getActiveRosterForRound(roundKey), { filterSex: rnd.sheetFilter, crossSectionIds })
+    : [];
+  return { adHocGroups, crossSectionFlags };
+}
+
 function buildPe315PagesMarkup(matchups, roundKey) {
   const rnd = state[roundKey], isGr2 = roundKey === 'gr2', gr1Scores = isGr2 ? getGr1Context().officialScores : null;
   const course = escHtml(state.sheetCourse || 'PE 315'), grLabel = rnd.sheetGr || (isGr2 ? 'GR 2' : 'GR 1');
@@ -750,9 +939,30 @@ function buildPe315PagesMarkup(matchups, roundKey) {
   const gr2RubricHtml = isGr2
     ? `<div class="pe315-gr2-rubric"><p><strong style="text-decoration:underline;">Courage:</strong> Actively works to improve position whether DP/NDP, attacks and defends submissions, refuses to yield despite position, discomfort or fear of failure.</p><p style="font-style:italic;">NOTE: Taps when appropriate/necessary for safety.</p><p><strong style="text-decoration:underline;">App of Tech:</strong> Demonstrates sound understanding of fundamental concepts as taught in class by attempting/executing movements and submissions in the proper situation/context with correct form and procedures.</p></div>`
     : '';
+
+  const buildSheetPage = (b1, b2, pageNum, isBlank = false) => `
+    <section class="pe315-page ${isGr2 ? 'is-gr2' : ''}">
+      <div class="pe315-header"><div class="pe315-course">${course}</div><div class="pe315-meta"><span class="pe315-meta-field">INSTRUCTOR:<span class="pe315-meta-val" style="min-width:115px;">${instructor}</span></span><span class="pe315-meta-field">SECTION:<span class="pe315-meta-val" style="min-width:65px;">${section}</span></span><span class="pe315-meta-field">GO:<span class="pe315-meta-val" style="min-width:48px;">${goVal}</span></span><span class="pe315-meta-field">DATE:<span class="pe315-meta-val" style="min-width:90px;">${dateStr}</span></span></div><div class="pe315-gr-big">${escHtml(grLabel)}</div></div>
+      ${buildPe315BoutBlock(b1, grLabel, isGr2, gr1Scores)}
+      ${buildPe315BoutBlock(b2, grLabel, isGr2, gr1Scores)}
+      ${gr2RubricHtml}
+      <div class="pe315-footer-warning">*FAILURE TO MEET THE INTENT OF THE GR, COMPLY W/ ROEs, COMPLY W/ INSTRUCTOR DIRECTIONS, &amp;/OR LOSS OF BEARING MAY<br/>RESULT IN A GRADE DEDUCTION &amp;/OR FAILING GRADE FOR THE GR &amp;/OR COURSE*</div>
+      <div class="pe315-footer-bottom"><span style="width:200px;font-weight:700;font-size:8px;color:#475569;">${isBlank ? 'BLANK AD-HOC BOUT SHEET (HAND-WRITTEN)' : ''}</span><span style="font-weight:700;">Page ${pageNum}</span><span style="width:200px;text-align:right;font-style:italic;font-size:8.5px;">${isGr2 ? 'last updated 5 Dec 2024' : 'Last update 5 Dec 2024'}</span></div>
+    </section>`;
+
   const pages = [];
   for (let i = 0; i < matchups.length; i += 2) {
-    pages.push(`<section class="pe315-page ${isGr2 ? 'is-gr2' : ''}"><div class="pe315-header"><div class="pe315-course">${course}</div><div class="pe315-meta"><span class="pe315-meta-field">INSTRUCTOR:<span class="pe315-meta-val" style="min-width:115px;">${instructor}</span></span><span class="pe315-meta-field">SECTION:<span class="pe315-meta-val" style="min-width:65px;">${section}</span></span><span class="pe315-meta-field">GO:<span class="pe315-meta-val" style="min-width:48px;">${goVal}</span></span><span class="pe315-meta-field">DATE:<span class="pe315-meta-val" style="min-width:90px;">${dateStr}</span></span></div><div class="pe315-gr-big">${escHtml(grLabel)}</div></div>${buildPe315BoutBlock(matchups[i], grLabel, isGr2, gr1Scores)}${buildPe315BoutBlock(matchups[i + 1] || null, grLabel, isGr2, gr1Scores)}${gr2RubricHtml}<div class="pe315-footer-warning">*FAILURE TO MEET THE INTENT OF THE GR, COMPLY W/ ROEs, COMPLY W/ INSTRUCTOR DIRECTIONS, &amp;/OR LOSS OF BEARING MAY<br/>RESULT IN A GRADE DEDUCTION &amp;/OR FAILING GRADE FOR THE GR &amp;/OR COURSE*</div><div class="pe315-footer-bottom"><span style="width:120px;"></span><span style="font-weight:700;">Page ${Math.floor(i / 2) + 1}</span><span style="width:120px;text-align:right;font-style:italic;font-size:8.5px;">${isGr2 ? 'last updated 5 Dec 2024' : 'Last update 5 Dec 2024'}</span></div></section>`);
+    pages.push(buildSheetPage(matchups[i], matchups[i + 1] || null, pages.length + 1, false));
+  }
+  const blankCount = Math.max(0, Number(state.sheetBlankPages) || 0);
+  for (let b = 0; b < blankCount; b++) {
+    pages.push(buildSheetPage(null, null, pages.length + 1, true));
+  }
+  const { adHocGroups, crossSectionFlags } = getSheetAdHocContext(matchups, roundKey);
+  if (adHocGroups.length > 0) {
+    pages.push(...buildAdHocPodsPagesMarkup(adHocGroups, crossSectionFlags, {
+      course, grLabel, instructor, section, goVal, dateStr, startPageNum: pages.length + 1,
+    }));
   }
   return pages.join('');
 }
@@ -768,6 +978,8 @@ function renderSheetsPanel() {
   document.getElementById('sheet-instructor').value = state.sheetInstructor; document.getElementById('sheet-section').value = state.sheetSection;
   document.getElementById('sheet-go').value = rnd.sheetGo; document.getElementById('sheet-date').value = rnd.sheetDate;
   document.getElementById('sheet-filter').value = rnd.sheetFilter; document.getElementById('sheet-show-ability').checked = state.sheetShowAbility;
+  document.getElementById('sheet-include-adhoc').checked = state.sheetIncludeAdHoc !== false;
+  document.getElementById('sheet-blank-pages').value = String(state.sheetBlankPages !== undefined ? state.sheetBlankPages : 2);
   document.getElementById('sheet-ability-toggle-wrap').classList.toggle('hidden', isGr2);
   const enterScoresBtn = document.getElementById('btn-go-enter-scores');
   enterScoresBtn.classList.remove('hidden');
@@ -789,7 +1001,15 @@ function renderSheetsPanel() {
   if (unapprovedCount > 0) { partialBanner.classList.remove('hidden'); document.getElementById('sheets-partial-text').textContent = `Showing ${totalApproved} approved ${rnd.label} bout(s). ${unapprovedCount} unapproved bout(s) held back.`; }
   else partialBanner.classList.add('hidden');
   const list = getApprovedSheetMatchups(rKey);
-  document.getElementById('sheets-page-count').textContent = `${list.length} bout(s) → ${Math.ceil(list.length / 2)} landscape page(s)`;
+  const boutPages = Math.ceil(list.length / 2);
+  const blankPages = Math.max(0, Number(state.sheetBlankPages) || 0);
+  const { adHocGroups } = getSheetAdHocContext(list, rKey);
+  const podCount = adHocGroups.reduce((s, d) => s + (d.pods || []).length, 0);
+  const adHocPages = podCount > 0 ? Math.ceil(podCount / 6) : 0;
+  const pageBits = [`${boutPages} bout`];
+  if (blankPages > 0) pageBits.push(`${blankPages} blank`);
+  if (adHocPages > 0) pageBits.push(`${adHocPages} Ad-Hoc Pods`);
+  document.getElementById('sheets-page-count').textContent = `${list.length} bout(s) → ${boutPages + blankPages + adHocPages} page(s) (${pageBits.join(' + ')})`;
   if (list.length === 0) { preview.innerHTML = `<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl py-8 text-center text-xs text-[var(--muted-foreground)]">No approved matchups in this division filter.</div>`; printContainer.innerHTML = ''; return; }
   const markup = buildPe315PagesMarkup(list, rKey);
   preview.innerHTML = markup; printContainer.innerHTML = markup;
@@ -799,6 +1019,8 @@ function downloadSheetsPdf() {
   const rKey = currentRoundKey(), rnd = state[rKey], isGr2 = rKey === 'gr2', list = getApprovedSheetMatchups(rKey);
   if (list.length === 0) return showToast(`Approve at least one ${rnd.label} matchup first.`);
   const gr1Scores = isGr2 ? getGr1Context().officialScores : null;
+  const { adHocGroups, crossSectionFlags } = getSheetAdHocContext(list, rKey);
+  const blankPages = Math.max(0, Number(state.sheetBlankPages) || 0);
   const pdfBytes = buildPe315SheetsPdf(list, {
     isGr2,
     course: state.sheetCourse || 'PE 315',
@@ -809,6 +1031,9 @@ function downloadSheetsPdf() {
     dateStr: formatDisplayDate(rnd.sheetDate),
     gr1Scores,
     showAbility: state.sheetShowAbility,
+    blankPages,
+    adHocGroups,
+    crossSectionFlags,
   });
   const blob = new Blob([pdfBytes], { type: 'application/pdf' });
   const url = URL.createObjectURL(blob);
@@ -821,7 +1046,8 @@ function downloadSheetsPdf() {
   a.click();
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
-  showToast(`Downloaded print-ready ${rnd.sheetGr} landscape PDF (${Math.ceil(list.length / 2)} page${Math.ceil(list.length / 2) === 1 ? '' : 's'}).`);
+  const totalPages = Math.ceil(list.length / 2) + blankPages + (adHocGroups.length > 0 ? 1 : 0);
+  showToast(`Downloaded print-ready ${rnd.sheetGr} landscape PDF (${totalPages} page${totalPages === 1 ? '' : 's'}, incl. ${blankPages} blank${adHocGroups.length > 0 ? ' + Ad-Hoc Pods' : ''}).`);
 }
 
 function updateGr2ScoresSummaryOnly() {
@@ -1016,13 +1242,26 @@ function wireEvents() {
   document.getElementById('btn-rebuild-round').addEventListener('click', () => { const rKey = currentRoundKey(); rebuildRound(rKey, false); showToast(`Regenerated ${state[rKey].label} matchups.`); });
   document.getElementById('btn-empty-build').addEventListener('click', () => rebuildRound(currentRoundKey(), false));
 
+  document.getElementById('input-cross-section-guest').addEventListener('change', (e) => {
+    document.getElementById('guest-fields-wrap').classList.toggle('hidden', !e.target.checked);
+  });
+
   document.getElementById('student-form').addEventListener('submit', (e) => {
     e.preventDefault();
     const editId = document.getElementById('edit-student-id').value, name = document.getElementById('input-name').value.trim();
     const weight = normalizeWeight(document.getElementById('input-weight').value), sex = normalizeSex(document.getElementById('input-sex').value), ability = normalizeAbility(document.getElementById('input-ability').value);
+    const crossSectionGuest = document.getElementById('input-cross-section-guest').checked;
+    const guestSection = crossSectionGuest ? document.getElementById('input-guest-section').value.trim() : '';
+    const guestRound = crossSectionGuest ? document.getElementById('input-guest-round').value : 'both';
     if (!name || weight === null || !sex) return showToast('Please enter a valid name, weight, and sex.');
-    if (editId) { const t = state.roster.find((s) => s.id === editId); if (t) { t.name = name; t.weight = weight; t.sex = sex; t.ability = ability; } showToast(`Updated ${name}.`); }
-    else { state.roster.push({ id: `stu_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`, name, weight, sex, ability, active: true }); showToast(`Added ${name}.`); }
+    if (editId) {
+      const t = state.roster.find((s) => s.id === editId);
+      if (t) { t.name = name; t.weight = weight; t.sex = sex; t.ability = ability; t.crossSectionGuest = crossSectionGuest; t.guestSection = guestSection; t.guestRound = guestRound; }
+      showToast(`Updated ${name}.`);
+    } else {
+      state.roster.push({ id: `stu_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`, name, weight, sex, ability, active: true, crossSectionGuest, guestSection, guestRound });
+      showToast(crossSectionGuest ? `Imported cross-section guest ${name}${guestSection ? ` (Sec ${guestSection})` : ''}.` : `Added ${name}.`);
+    }
     resetStudentForm(); saveState(); renderRoster();
   });
   document.getElementById('btn-cancel-edit').addEventListener('click', resetStudentForm);
@@ -1042,7 +1281,7 @@ function wireEvents() {
   document.getElementById('roster-filter-sex').addEventListener('change', (e) => { state.rosterSexFilter = e.target.value; renderRoster(); });
   document.getElementById('roster-tbody').addEventListener('change', (e) => {
     if (e.target.dataset.toggleId) { const s = state.roster.find((x) => x.id === e.target.dataset.toggleId); if (s) { s.active = e.target.checked; saveState(); renderRoster(); } }
-    else if (e.target.dataset.abilityId) { const s = state.roster.find((x) => x.id === e.target.dataset.abilityId); if (s) { s.ability = normalizeAbility(e.target.value); saveState(); } }
+    else if (e.target.dataset.abilityId) { updateAthleteAbility(e.target.dataset.abilityId, e.target.value, false); renderRoster(); }
   });
   document.getElementById('roster-tbody').addEventListener('click', (e) => {
     if (e.target.dataset.editId) startEditStudent(e.target.dataset.editId);
@@ -1055,7 +1294,69 @@ function wireEvents() {
   document.getElementById('btn-cancel-swap').addEventListener('click', () => { state.swapSelection = null; renderReviewPanel(); });
   document.getElementById('btn-undo-edit').addEventListener('click', undoLastSwap);
 
+  document.getElementById('btn-toggle-guest-import').addEventListener('click', () => {
+    state.guestImportOpen = !state.guestImportOpen;
+    const panel = document.getElementById('cross-section-import-panel');
+    delete panel.dataset.userPickedRound;
+    renderCrossSectionImportPanel(currentRoundKey());
+    if (state.guestImportOpen) document.getElementById('gr-guest-name').focus();
+  });
+  document.getElementById('btn-close-guest-import').addEventListener('click', () => {
+    state.guestImportOpen = false;
+    renderCrossSectionImportPanel(currentRoundKey());
+  });
+  document.getElementById('gr-guest-round').addEventListener('change', () => {
+    document.getElementById('cross-section-import-panel').dataset.userPickedRound = '1';
+  });
+  document.getElementById('gr-guest-import-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const rKey = currentRoundKey();
+    const name = document.getElementById('gr-guest-name').value.trim();
+    const guestSection = document.getElementById('gr-guest-section').value.trim();
+    const sex = normalizeSex(document.getElementById('gr-guest-sex').value);
+    const weight = normalizeWeight(document.getElementById('gr-guest-weight').value);
+    const ability = normalizeAbility(document.getElementById('gr-guest-ability').value);
+    const guestRound = document.getElementById('gr-guest-round').value || rKey;
+    if (!name || !guestSection || !sex || weight === null) return showToast('Enter name, home section, sex, and weight for the imported fighter.');
+    state.roster.push({
+      id: `guest_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name, weight, sex, ability, active: true,
+      crossSectionGuest: true, guestSection, guestRound,
+    });
+    document.getElementById('gr-guest-name').value = '';
+    document.getElementById('gr-guest-section').value = '';
+    document.getElementById('gr-guest-weight').value = '';
+    rebuildRound(rKey, false);
+    showToast(`Imported ${name} (Home Sec: ${guestSection}) and re-paired ${state[rKey].label}.`);
+  });
+  document.getElementById('gr-guest-list').addEventListener('click', (e) => {
+    const rmBtn = e.target.closest('[data-remove-guest-id]');
+    if (!rmBtn) return;
+    const gid = rmBtn.dataset.removeGuestId;
+    const g = state.roster.find((s) => s.id === gid);
+    state.roster = state.roster.filter((s) => s.id !== gid);
+    rebuildRound(currentRoundKey(), false);
+    showToast(`Removed imported guest${g ? ` ${g.name}` : ''} and re-paired.`);
+  });
+
   document.getElementById('issues-panel').addEventListener('click', (e) => {
+    const importBtn = e.target.closest('[data-import-for-athlete]');
+    if (importBtn) {
+      const stu = state.roster.find((s) => s.id === importBtn.dataset.importForAthlete);
+      state.guestImportOpen = true;
+      const panel = document.getElementById('cross-section-import-panel');
+      delete panel.dataset.userPickedRound;
+      if (stu) {
+        document.getElementById('gr-guest-sex').value = stu.sex;
+        document.getElementById('gr-guest-weight').value = String(stu.weight);
+        document.getElementById('gr-guest-ability').value = String(normalizeAbility(stu.ability));
+        document.getElementById('guest-import-subtitle').textContent = `Pre-filled target criteria to match ${stu.name} (${formatSexLabel(stu.sex)}, ${formatWeight(stu.weight)}, Skill ${Number(stu.ability).toFixed(1)}). Enter the incoming fighter's name and home section.`;
+      }
+      renderCrossSectionImportPanel(currentRoundKey());
+      panel.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      document.getElementById('gr-guest-name').focus();
+      return;
+    }
     const jumpBtn = e.target.closest('[data-jump-bout]');
     if (jumpBtn) { const idx = Number(jumpBtn.dataset.jumpBout); state.divFilter = 'ALL'; renderReviewPanel(); const el = document.getElementById(`bout-card-${idx}`); if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); el.classList.remove('bout-highlight'); void el.offsetWidth; el.classList.add('bout-highlight'); } }
   });
@@ -1118,7 +1419,8 @@ function wireEvents() {
   mContainer.addEventListener('drop', (e) => { const slot = e.target.closest('.fighter-slot'); if (!slot || !state.dragSource) return; e.preventDefault(); slot.classList.remove('drop-valid'); const src = state.dragSource; state.dragSource = null; executeSwap(src.matchIdx, src.side, Number(slot.dataset.slotMatch), slot.dataset.slotSide); });
   mContainer.addEventListener('dragend', () => { state.dragSource = null; mContainer.querySelectorAll('.fighter-slot').forEach((el) => el.classList.remove('is-dragging', 'drop-valid', 'drop-invalid')); });
 
-  document.getElementById('scores-bouts-container').addEventListener('input', (e) => {
+  const sc1Container = document.getElementById('scores-bouts-container');
+  sc1Container.addEventListener('input', (e) => {
     const boutId = e.target.dataset.scoreBout, field = e.target.dataset.scoreField, side = e.target.dataset.scoreSide;
     if (!boutId || !field) return;
     if (!state.gr1BoutScores[boutId]) state.gr1BoutScores[boutId] = {};
@@ -1134,27 +1436,90 @@ function wireEvents() {
     } else entry[field] = raw === '' ? '' : normalizeScore(raw);
     const gradeEl = document.getElementById(`grade-${boutId}-${side}`);
     if (gradeEl) gradeEl.textContent = getLetterGrade(entry[`score${side}`]);
+    // Refresh live ability suggestions for both fighters in this bout
+    const bout = state.gr1.matchups.find((m) => m.id === boutId);
+    if (bout) {
+      [
+        { f: bout.fighterA, opp: bout.fighterB, sKey: 'A', oKey: 'B' },
+        { f: bout.fighterB, opp: bout.fighterA, sKey: 'B', oKey: 'A' },
+      ].forEach(({ f, opp, sKey, oKey }) => {
+        const rosterStu = state.roster.find((x) => x.id === f.id) || f;
+        const sug = suggestPostGr1Ability(rosterStu, entry[`score${sKey}`], opp, entry[`score${oKey}`]);
+        const sugEl = document.getElementById(`sug-${boutId}-${sKey}`);
+        if (sugEl) {
+          sugEl.innerHTML = sug.delta !== 0
+            ? `<button type="button" data-apply-ability-id="${escHtml(f.id)}" data-apply-ability-val="${sug.suggestedAbility}" title="${escHtml(sug.reason)}" class="px-1.5 py-0.5 rounded text-[10px] font-semibold border border-[var(--primary)] bg-[var(--secondary)] text-[var(--foreground)] hover:opacity-85 cursor-pointer">Suggest ${sug.suggestedAbility.toFixed(1)} (${sug.delta > 0 ? '+' : ''}${sug.delta.toFixed(1)})</button>`
+            : '';
+        }
+      });
+    }
     saveState(); updateHeaderCounts();
-    const ctx = getGr1Context(), active = state.roster.filter((s) => s.active !== false);
+    const ctx = getGr1Context(), active = getActiveRosterForRound('gr1');
     const vals = active.map((s) => ctx.officialScores[s.id]).filter((v) => v !== undefined);
     document.getElementById('sc-sum-count').textContent = `${vals.length} / ${active.length}`;
     if (vals.length > 0) { const avg = (vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(1); document.getElementById('sc-sum-avg').textContent = `${avg} (${getLetterGrade(Number(avg))})`; document.getElementById('sc-sum-range').textContent = `${Math.max(...vals)} / ${Math.min(...vals)}`; }
-    const sortedRoster = active.slice().sort((a, b) => (a.sex === b.sex ? (ctx.officialScores[b.id] ?? -1) - (ctx.officialScores[a.id] ?? -1) : a.sex === 'M' ? -1 : 1));
-    document.getElementById('scores-official-tbody').innerHTML = sortedRoster.map((s) => {
-      const allScores = ctx.allBoutScoresByAthlete[s.id] || [], offScore = ctx.officialScores[s.id], isDf = ctx.priorDoubleFighterIds.has(s.id);
-      return `<tr><td class="py-2 px-3 font-medium text-[var(--foreground)]">${escHtml(s.name)} ${isDf ? '<span class="ml-1 text-[11px] px-1.5 py-0.5 rounded bg-[var(--secondary)]">2&times;</span>' : ''}</td><td class="py-2 px-3">${s.sex}</td><td class="py-2 px-3 font-mono">${formatWeight(s.weight)}</td><td class="py-2 px-3 font-mono">${s.ability.toFixed(1)}</td><td class="py-2 px-3 font-mono text-[var(--muted-foreground)]">${allScores.length ? allScores.join(', ') : '—'}</td><td class="py-2 px-3 font-mono font-bold text-[var(--foreground)]">${offScore !== undefined ? offScore : '—'}</td><td class="py-2 px-3 font-mono font-bold">${getLetterGrade(offScore)}</td></tr>`;
-    }).join('');
+    renderOfficialGr1Table();
+  });
+  sc1Container.addEventListener('change', (e) => {
+    const stuId = e.target.dataset.postGr1Ability;
+    if (!stuId) return;
+    if (updateAthleteAbility(stuId, e.target.value, true)) {
+      const stu = state.roster.find((s) => s.id === stuId);
+      renderScoresPanel();
+      showToast(`Updated ${stu?.name || 'fighter'} ability to ${Number(e.target.value).toFixed(1)} for GR 2.`);
+    }
+  });
+  sc1Container.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-apply-ability-id]');
+    if (!btn) return;
+    const stuId = btn.dataset.applyAbilityId, val = Number(btn.dataset.applyAbilityVal);
+    if (updateAthleteAbility(stuId, val, true)) {
+      const stu = state.roster.find((s) => s.id === stuId);
+      renderScoresPanel();
+      showToast(`Applied post-GR 1 ability ${val.toFixed(1)} for ${stu?.name || 'fighter'}.`);
+    }
+  });
+  document.getElementById('scores-official-tbody').addEventListener('change', (e) => {
+    const stuId = e.target.dataset.postGr1Ability;
+    if (!stuId) return;
+    if (updateAthleteAbility(stuId, e.target.value, true)) {
+      const stu = state.roster.find((s) => s.id === stuId);
+      renderScoresPanel();
+      showToast(`Updated ${stu?.name || 'fighter'} ability to ${Number(e.target.value).toFixed(1)} for GR 2.`);
+    }
+  });
+  document.getElementById('btn-apply-suggested-abilities').addEventListener('click', () => {
+    if (state.gr1.matchups.length === 0) return showToast('Build GR 1 matchups and enter scores first.');
+    const applied = new Set();
+    state.gr1.matchups.forEach((m) => {
+      const sc = state.gr1BoutScores[m.id] || {};
+      [
+        { f: m.fighterA, opp: m.fighterB, sVal: sc.scoreA, oVal: sc.scoreB },
+        { f: m.fighterB, opp: m.fighterA, sVal: sc.scoreB, oVal: sc.scoreA },
+      ].forEach(({ f, opp, sVal, oVal }) => {
+        if (applied.has(f.id)) return;
+        const rosterStu = state.roster.find((x) => x.id === f.id);
+        if (!rosterStu) return;
+        const sug = suggestPostGr1Ability(rosterStu, sVal, opp, oVal);
+        if (sug.delta !== 0) {
+          updateAthleteAbility(rosterStu.id, sug.suggestedAbility, true);
+          applied.add(f.id);
+        }
+      });
+    });
+    renderScoresPanel();
+    showToast(applied.size > 0 ? `Updated post-GR 1 ability for ${applied.size} fighter(s). Ready to build GR 2!` : 'No pending ability adjustments suggested from current GR 1 scores.');
   });
 
   document.getElementById('btn-fill-sample-scores').addEventListener('click', () => {
     if (state.gr1.matchups.length === 0) return showToast('Build GR 1 matchups first.');
-    populateSampleGr1Scores(); saveState(); renderScoresPanel(); showToast('Populated sample GR 1 scores. Ready to build GR 2!');
+    populateSampleGr1Scores(); saveState(); renderScoresPanel(); showToast('Populated sample GR 1 scores. Review post-GR 1 ability updates or build GR 2!');
   });
   document.getElementById('btn-export-scores-csv').addEventListener('click', () => {
     const ctx = getGr1Context();
     downloadCsv('pe315-gr1-scores.csv', ['Name,Sex,Weight,Ability,Bout_Scores,Official_GR1_Score,Grade', ...state.roster.map((s) => `"${s.name.replace(/"/g, '""')}",${s.sex},${s.weight},${s.ability.toFixed(1)},"${(ctx.allBoutScoresByAthlete[s.id] || []).join('; ')}",${ctx.officialScores[s.id] ?? ''},${getLetterGrade(ctx.officialScores[s.id])}`)].join('\n'));
   });
-  document.getElementById('btn-build-gr2-from-scores').addEventListener('click', () => { rebuildRound('gr2', true); showToast(`Built ${state.gr2.matchups.length} GR 2 matchups using GR 1 scores, weight, ability & rematch avoidance.`); });
+  document.getElementById('btn-build-gr2-from-scores').addEventListener('click', () => { rebuildRound('gr2', true); showToast(`Built ${state.gr2.matchups.length} GR 2 matchups using GR 1 scores, weight, updated ability & rematch avoidance.`); });
 
   // GR 2 Scores Events
   const sc2Container = document.getElementById('scores2-bouts-container');
@@ -1244,6 +1609,8 @@ function wireEvents() {
   document.getElementById('sheet-go').addEventListener('input', (e) => { currentRound().sheetGo = e.target.value; saveState(); renderSheetsPanel(); });
   document.getElementById('sheet-date').addEventListener('change', (e) => { currentRound().sheetDate = e.target.value; saveState(); renderSheetsPanel(); });
   document.getElementById('sheet-filter').addEventListener('change', (e) => { currentRound().sheetFilter = e.target.value; renderSheetsPanel(); });
+  document.getElementById('sheet-blank-pages').addEventListener('change', (e) => { state.sheetBlankPages = Math.max(0, Number(e.target.value) || 0); saveState(); renderSheetsPanel(); });
+  document.getElementById('sheet-include-adhoc').addEventListener('change', (e) => { state.sheetIncludeAdHoc = e.target.checked; saveState(); renderSheetsPanel(); });
   document.getElementById('sheet-show-ability').addEventListener('change', (e) => { state.sheetShowAbility = e.target.checked; saveState(); renderSheetsPanel(); });
   document.getElementById('btn-print-sheets').addEventListener('click', () => {
     const rKey = currentRoundKey(), list = getApprovedSheetMatchups(rKey); if (list.length === 0) return showToast('Approve matchups before printing.');
@@ -1264,6 +1631,7 @@ function wireEvents() {
     document.getElementById('auth-tab-register').classList.toggle('text-[var(--muted-foreground)]', isLogin);
     document.getElementById('auth-login-error').classList.add('hidden');
     document.getElementById('auth-reg-error').classList.add('hidden');
+    document.getElementById('auth-reg-success').classList.add('hidden');
   };
   document.getElementById('auth-tab-login').addEventListener('click', () => setAuthMode('login'));
   document.getElementById('auth-tab-register').addEventListener('click', () => setAuthMode('register'));
@@ -1296,12 +1664,20 @@ function wireEvents() {
       role: document.getElementById('auth-reg-role').value,
     });
     const errEl = document.getElementById('auth-reg-error');
-    if (!res.ok) { errEl.textContent = res.error; errEl.classList.remove('hidden'); return; }
+    const okEl = document.getElementById('auth-reg-success');
+    if (!res.ok) {
+      okEl.classList.add('hidden');
+      errEl.textContent = res.error;
+      errEl.classList.remove('hidden');
+      return;
+    }
     errEl.classList.add('hidden');
     db.users.push(res.user);
+    appendAuditLog(db, res.user, 'REQUEST_ACCESS', res.user, `Requested ${USER_ROLES[res.user.requestedRole]?.label || 'Instructor'} access`);
     persistDb();
-    signInUser(res.user);
-    showToast(`Welcome, ${res.user.displayName}! Select your Year, Go, and Section above.`);
+    document.getElementById('auth-reg-password').value = '';
+    okEl.innerHTML = `<div class="font-semibold text-[var(--success)]">Access Request Submitted</div><div><strong>${escHtml(res.user.displayName)}</strong> (<code class="font-mono">@${escHtml(res.user.username)}</code>) is now <strong>Pending Approval</strong>. A Course Director or Area Coordinator must approve your account in <em>Admin Analytics &rarr; User Access Control</em> before you can sign in.</div>`;
+    okEl.classList.remove('hidden');
   });
 
   document.getElementById('btn-sign-out').addEventListener('click', signOutUser);
@@ -1360,6 +1736,65 @@ function wireEvents() {
     const isHidden = drawer.classList.toggle('hidden');
     updateAdminFilterToggleLabel(!isHidden);
   });
+  document.getElementById('btn-toggle-audit-log').addEventListener('click', () => {
+    const drawer = document.getElementById('admin-audit-drawer');
+    const isHidden = drawer.classList.toggle('hidden');
+    document.getElementById('btn-toggle-audit-log').innerHTML = isHidden ? 'Audit Log &#9662;' : 'Hide Audit Log &#9652;';
+  });
+  document.getElementById('admin-users-tbody').addEventListener('click', (e) => {
+    const approveBtn = e.target.closest('[data-user-approve]');
+    if (approveBtn) {
+      const uid = approveBtn.dataset.userApprove;
+      const roleSel = document.querySelector(`select[data-user-role-select="${CSS.escape(uid)}"]`);
+      const res = approveUserAccount(db, currentUser, uid, roleSel ? roleSel.value : null);
+      if (!res.ok) return showToast(res.error);
+      persistDb(); renderAdminUsersPanel(); updateHeaderCounts();
+      showToast(`Approved ${res.user.displayName} as ${USER_ROLES[res.user.role].label}.`);
+      return;
+    }
+    const denyBtn = e.target.closest('[data-user-deny]');
+    if (denyBtn) {
+      const res = denyPendingUser(db, currentUser, denyBtn.dataset.userDeny);
+      if (!res.ok) return showToast(res.error);
+      persistDb(); renderAdminUsersPanel(); updateHeaderCounts();
+      showToast(`Denied & removed pending request for ${res.user.displayName}.`);
+      return;
+    }
+    const revokeBtn = e.target.closest('[data-user-revoke]');
+    if (revokeBtn) {
+      const res = revokeUserAccount(db, currentUser, revokeBtn.dataset.userRevoke);
+      if (!res.ok) return showToast(res.error);
+      persistDb(); renderAdminUsersPanel(); updateHeaderCounts();
+      showToast(`Revoked access for ${res.user.displayName}. Active sessions invalidated.`);
+      return;
+    }
+    const restoreBtn = e.target.closest('[data-user-restore]');
+    if (restoreBtn) {
+      const res = restoreUserAccount(db, currentUser, restoreBtn.dataset.userRestore);
+      if (!res.ok) return showToast(res.error);
+      persistDb(); renderAdminUsersPanel(); updateHeaderCounts();
+      showToast(`Restored access for ${res.user.displayName}.`);
+    }
+  });
+  document.getElementById('admin-users-tbody').addEventListener('change', (e) => {
+    const uid = e.target.dataset.userRoleSelect;
+    if (!uid) return;
+    const target = (db.users || []).find((u) => u.id === uid);
+    if (!target) return;
+    if (getUserStatus(target) === 'pending') {
+      target.requestedRole = e.target.value;
+      persistDb();
+      return;
+    }
+    const res = updateUserRole(db, currentUser, uid, e.target.value);
+    if (!res.ok) {
+      e.target.value = target.role;
+      return showToast(res.error);
+    }
+    persistDb(); renderAdminUsersPanel(); updateHeaderCounts();
+    showToast(`Updated ${res.user.displayName}'s role to ${USER_ROLES[res.user.role].label}.`);
+  });
+
   document.getElementById('btn-admin-run-nl').addEventListener('click', () => runAdminNaturalLanguageQuery(true));
   document.getElementById('admin-nl-query').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); runAdminNaturalLanguageQuery(true); } });
   document.querySelectorAll('[data-admin-preset]').forEach((btn) => {
@@ -1389,6 +1824,7 @@ function wireEvents() {
         if (!parsed || !Array.isArray(parsed.users) || !parsed.sections) throw new Error('Invalid PE 315 backup file.');
         db = parsed;
         if (!db.userPrefs) db.userPrefs = {};
+        if (!Array.isArray(db.auditLog)) db.auditLog = [];
         persistDb();
         renderAdminPanel();
         renderSavedSectionsDropdown();
@@ -1523,8 +1959,12 @@ function restoreUserLastContext(user) {
 }
 
 function signInUser(user) {
+  if (getUserStatus(user) !== 'active') {
+    signOutUser();
+    return;
+  }
   currentUser = user;
-  try { localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify({ userId: user.id })); } catch (_) {}
+  try { localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify({ userId: user.id, sessionVersion: user.sessionVersion || 1 })); } catch (_) {}
   document.getElementById('auth-screen').classList.add('hidden');
   document.getElementById('app-shell').classList.remove('hidden');
 
@@ -1711,8 +2151,86 @@ function runAdminQueryAndRender(filters, opts = {}) {
   }
 }
 
+function renderAdminUsersPanel() {
+  const users = (db?.users || []).slice();
+  const order = { pending: 0, active: 1, revoked: 2 };
+  users.sort((a, b) => (order[getUserStatus(a)] - order[getUserStatus(b)]) || a.displayName.localeCompare(b.displayName));
+
+  const pendingCount = users.filter((u) => getUserStatus(u) === 'pending').length;
+  const activeCount = users.filter((u) => getUserStatus(u) === 'active').length;
+  const revokedCount = users.filter((u) => getUserStatus(u) === 'revoked').length;
+
+  const badge = document.getElementById('admin-pending-badge');
+  if (pendingCount > 0) {
+    badge.textContent = `${pendingCount} Pending Approval`;
+    badge.classList.remove('hidden');
+  } else {
+    badge.classList.add('hidden');
+  }
+  document.getElementById('admin-users-summary').textContent = `${activeCount} active · ${pendingCount} pending · ${revokedCount} revoked`;
+
+  const tbody = document.getElementById('admin-users-tbody');
+  tbody.innerHTML = users.map((u) => {
+    const st = getUserStatus(u);
+    const isSelf = currentUser && u.id === currentUser.id;
+    const statusPill = st === 'pending'
+      ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-bold border border-[var(--warning)] text-[var(--warning)] bg-[var(--background)]">PENDING</span>`
+      : st === 'revoked'
+        ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-bold border border-[var(--error)] text-[var(--error)] bg-[var(--background)]">REVOKED</span>`
+        : `<span class="px-2 py-0.5 rounded-full text-[11px] font-bold border border-[var(--success)] text-[var(--success)] bg-[var(--background)]">ACTIVE</span>`;
+
+    const selectedRole = st === 'pending' ? (u.requestedRole || 'instructor') : (u.role || 'instructor');
+    const roleOptions = Object.values(USER_ROLES).map((r) =>
+      `<option value="${r.id}" ${selectedRole === r.id ? 'selected' : ''}>${escHtml(r.label)}${r.isAdmin ? ' (Admin)' : ''}</option>`
+    ).join('');
+
+    const auditNote = st === 'pending'
+      ? `Requested ${USER_ROLES[u.requestedRole]?.label || 'Instructor'}`
+      : st === 'revoked'
+        ? `Revoked by ${escHtml(u.revokedBy || 'Admin')}`
+        : `Approved by ${escHtml(u.approvedBy || 'System')}`;
+
+    let actions = '';
+    if (st === 'pending') {
+      actions = `
+        <button type="button" data-user-approve="${escHtml(u.id)}" class="px-2.5 py-1 rounded text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 cursor-pointer">Approve</button>
+        <button type="button" data-user-deny="${escHtml(u.id)}" class="px-2.5 py-1 rounded text-xs font-medium text-[var(--error)] border border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)] cursor-pointer">Deny</button>`;
+    } else if (st === 'active') {
+      actions = isSelf
+        ? `<span class="text-[11px] text-[var(--muted-foreground)] italic">Current session</span>`
+        : `<button type="button" data-user-revoke="${escHtml(u.id)}" class="px-2.5 py-1 rounded text-xs font-medium text-[var(--error)] border border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)] cursor-pointer">Revoke Access</button>`;
+    } else {
+      actions = `<button type="button" data-user-restore="${escHtml(u.id)}" class="px-2.5 py-1 rounded text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] hover:opacity-80 cursor-pointer">Restore Access</button>`;
+    }
+
+    return `
+      <tr class="hover:bg-[var(--background)]/60 ${st === 'revoked' ? 'opacity-65' : ''}">
+        <td class="py-2 px-3">
+          <div class="font-semibold text-[var(--foreground)]">${escHtml(u.displayName)} ${isSelf ? '<span class="text-[11px] font-normal text-[var(--muted-foreground)]">(You)</span>' : ''}</div>
+          <div class="text-[11px] font-mono text-[var(--muted-foreground)]">@${escHtml(u.username)}</div>
+        </td>
+        <td class="py-2 px-3">${statusPill}</td>
+        <td class="py-2 px-3">
+          <select data-user-role-select="${escHtml(u.id)}" ${st === 'revoked' ? 'disabled' : ''} class="px-2 py-1 rounded text-xs bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)] cursor-pointer disabled:opacity-50">${roleOptions}</select>
+        </td>
+        <td class="py-2 px-3 text-[11px] text-[var(--muted-foreground)]">${auditNote}</td>
+        <td class="py-2 px-3 text-right whitespace-nowrap space-x-1.5">${actions}</td>
+      </tr>`;
+  }).join('');
+
+  const auditList = document.getElementById('admin-audit-list');
+  const logs = Array.isArray(db?.auditLog) ? db.auditLog : [];
+  auditList.innerHTML = logs.length === 0
+    ? `<div>No access events logged yet.</div>`
+    : logs.slice(0, 40).map((ev) => {
+        const ts = ev.at ? ev.at.replace('T', ' ').slice(0, 19) : '';
+        return `<div>[${escHtml(ts)}] <strong class="text-[var(--foreground)]">${escHtml(ev.action)}</strong> · ${escHtml(ev.actorName)} &rarr; ${escHtml(ev.targetName)} (@${escHtml(ev.targetUsername)}): ${escHtml(ev.detail)}</div>`;
+      }).join('');
+}
+
 function renderAdminPanel() {
   updateHeaderCounts();
+  renderAdminUsersPanel();
   // Populate instructor, Go, and Section filter dropdowns dynamically (including any custom "Other" values)
   const instSel = document.getElementById('aq-instructor');
   const prevInst = instSel.value || 'ALL';
@@ -1790,12 +2308,13 @@ function downloadDatabaseBackup() {
   let restored = null;
   try {
     const sess = JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY) || 'null');
-    if (sess && sess.userId) restored = db.users.find((u) => u.id === sess.userId) || null;
+    restored = isSessionValid(db, sess);
   } catch (_) {}
 
   if (restored) {
     signInUser(restored);
   } else {
+    try { localStorage.removeItem(SESSION_STORAGE_KEY); } catch (_) {}
     document.getElementById('auth-screen').classList.remove('hidden');
     document.getElementById('app-shell').classList.add('hidden');
   }

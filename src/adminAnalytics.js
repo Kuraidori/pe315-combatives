@@ -96,27 +96,70 @@ function formatSectionValue(secSelect, secCustom) {
   return secSelect || 'M1';
 }
 
-// --- User Account Helpers ---
-function createUserRecord({ id, username, displayName, password, role = 'instructor' }) {
+// --- User Account & Governance Helpers ---
+function getUserStatus(user) {
+  if (!user) return 'revoked';
+  return user.status || 'active';
+}
+
+function appendAuditLog(db, actorUser, action, targetUser, detail = '') {
+  if (!db) return;
+  if (!Array.isArray(db.auditLog)) db.auditLog = [];
+  db.auditLog.unshift({
+    id: `aud_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    at: new Date().toISOString(),
+    actorId: actorUser?.id || 'system',
+    actorName: actorUser?.displayName || 'System',
+    action,
+    targetId: targetUser?.id || '',
+    targetUsername: targetUser?.username || '',
+    targetName: targetUser?.displayName || '',
+    detail,
+  });
+  if (db.auditLog.length > 200) db.auditLog = db.auditLog.slice(0, 200);
+}
+
+function countActiveAdmins(users) {
+  return (users || []).filter((u) => getUserStatus(u) === 'active' && isAdminRole(u.role)).length;
+}
+
+function createUserRecord({ id, username, displayName, password, role = 'instructor', status = 'active', requestedRole = null, approvedBy = null }) {
   const cleanUsername = String(username || '').trim().toLowerCase();
   const salt = `pe315_${cleanUsername}_${id || 'u'}`;
+  const validRole = USER_ROLES[role] ? role : 'instructor';
+  const validReq = requestedRole && USER_ROLES[requestedRole] ? requestedRole : validRole;
+  const nowIso = new Date().toISOString();
   return {
     id: id || `usr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     username: cleanUsername,
     displayName: String(displayName || username || '').trim(),
-    role: USER_ROLES[role] ? role : 'instructor',
+    role: status === 'pending' ? 'instructor' : validRole,
+    requestedRole: validReq,
+    status, // 'pending' | 'active' | 'revoked'
+    sessionVersion: 1,
     salt,
     passwordHash: hashPassword(password, salt),
-    createdAt: new Date().toISOString(),
+    createdAt: nowIso,
+    approvedBy: status === 'active' ? (approvedBy || 'System') : null,
+    approvedAt: status === 'active' ? nowIso : null,
+    revokedBy: null,
+    revokedAt: null,
   };
 }
 
 function authenticateUser(users, username, password) {
   const clean = String(username || '').trim().toLowerCase();
   const user = (users || []).find((u) => u.username === clean);
-  if (!user) return { ok: false, error: 'Account not found. Check username or create a new account.' };
+  if (!user) return { ok: false, error: 'Account not found. Check username or request a new account.' };
   const candidate = hashPassword(password, user.salt);
   if (candidate !== user.passwordHash) return { ok: false, error: 'Incorrect password.' };
+  const st = getUserStatus(user);
+  if (st === 'pending') {
+    return { ok: false, status: 'pending', error: 'Your account is pending approval by a Course Director or Area Coordinator.' };
+  }
+  if (st === 'revoked') {
+    return { ok: false, status: 'revoked', error: 'Access to this account has been revoked by an administrator.' };
+  }
   return { ok: true, user };
 }
 
@@ -125,19 +168,118 @@ function registerUser(users, { username, displayName, password, role = 'instruct
   if (!clean || clean.length < 3) return { ok: false, error: 'Username must be at least 3 characters.' };
   if (!/^[a-z0-9._-]+$/.test(clean)) return { ok: false, error: 'Username may only use letters, numbers, dots, underscores, or dashes.' };
   if (!password || String(password).length < 4) return { ok: false, error: 'Password must be at least 4 characters.' };
-  if ((users || []).some((u) => u.username === clean)) return { ok: false, error: 'That username is already taken.' };
-  const user = createUserRecord({ username: clean, displayName: displayName || clean, password, role });
-  return { ok: true, user };
+  if ((users || []).some((u) => u.username === clean)) return { ok: false, error: 'That username is already registered.' };
+  // All new sign-ups start as PENDING; only an active Admin can approve and grant Admin roles
+  const user = createUserRecord({
+    username: clean,
+    displayName: displayName || clean,
+    password,
+    role: 'instructor',
+    requestedRole: USER_ROLES[role] ? role : 'instructor',
+    status: 'pending',
+  });
+  return { ok: true, user, pending: true };
+}
+
+function isSessionValid(db, session) {
+  if (!db || !session || !session.userId) return null;
+  const user = (db.users || []).find((u) => u.id === session.userId);
+  if (!user) return null;
+  if (getUserStatus(user) !== 'active') return null;
+  const ver = user.sessionVersion || 1;
+  if (session.sessionVersion !== undefined && Number(session.sessionVersion) !== ver) return null;
+  return user;
+}
+
+function requireActiveAdmin(actorUser) {
+  if (!actorUser || getUserStatus(actorUser) !== 'active' || !isAdminRole(actorUser.role)) {
+    return 'Admin privileges (Course Director or Area Coordinator) are required.';
+  }
+  return null;
+}
+
+function approveUserAccount(db, actorUser, targetUserId, assignedRole = null) {
+  const err = requireActiveAdmin(actorUser);
+  if (err) return { ok: false, error: err };
+  const target = (db.users || []).find((u) => u.id === targetUserId);
+  if (!target) return { ok: false, error: 'User not found.' };
+  const roleToGrant = assignedRole && USER_ROLES[assignedRole] ? assignedRole : (target.requestedRole || target.role || 'instructor');
+  target.status = 'active';
+  target.role = roleToGrant;
+  target.approvedBy = actorUser.displayName;
+  target.approvedAt = new Date().toISOString();
+  target.revokedBy = null;
+  target.revokedAt = null;
+  appendAuditLog(db, actorUser, 'APPROVE_USER', target, `Approved as ${USER_ROLES[roleToGrant].label}`);
+  return { ok: true, user: target };
+}
+
+function revokeUserAccount(db, actorUser, targetUserId, reason = '') {
+  const err = requireActiveAdmin(actorUser);
+  if (err) return { ok: false, error: err };
+  const target = (db.users || []).find((u) => u.id === targetUserId);
+  if (!target) return { ok: false, error: 'User not found.' };
+  if (target.id === actorUser.id) return { ok: false, error: 'You cannot revoke your own active session.' };
+  if (getUserStatus(target) === 'active' && isAdminRole(target.role) && countActiveAdmins(db.users) <= 1) {
+    return { ok: false, error: 'Cannot revoke the last remaining active Admin account.' };
+  }
+  target.status = 'revoked';
+  target.sessionVersion = (target.sessionVersion || 1) + 1;
+  target.revokedBy = actorUser.displayName;
+  target.revokedAt = new Date().toISOString();
+  appendAuditLog(db, actorUser, 'REVOKE_ACCESS', target, reason || 'Access revoked & active sessions invalidated');
+  return { ok: true, user: target };
+}
+
+function restoreUserAccount(db, actorUser, targetUserId) {
+  const err = requireActiveAdmin(actorUser);
+  if (err) return { ok: false, error: err };
+  const target = (db.users || []).find((u) => u.id === targetUserId);
+  if (!target) return { ok: false, error: 'User not found.' };
+  target.status = 'active';
+  target.approvedBy = actorUser.displayName;
+  target.approvedAt = new Date().toISOString();
+  target.revokedBy = null;
+  target.revokedAt = null;
+  appendAuditLog(db, actorUser, 'RESTORE_ACCESS', target, `Restored as ${USER_ROLES[target.role]?.label || 'Instructor'}`);
+  return { ok: true, user: target };
+}
+
+function denyPendingUser(db, actorUser, targetUserId) {
+  const err = requireActiveAdmin(actorUser);
+  if (err) return { ok: false, error: err };
+  const idx = (db.users || []).findIndex((u) => u.id === targetUserId && getUserStatus(u) === 'pending');
+  if (idx === -1) return { ok: false, error: 'Pending request not found.' };
+  const [removed] = db.users.splice(idx, 1);
+  appendAuditLog(db, actorUser, 'DENY_REQUEST', removed, 'Pending access request denied & removed');
+  return { ok: true, user: removed };
+}
+
+function updateUserRole(db, actorUser, targetUserId, newRole) {
+  const err = requireActiveAdmin(actorUser);
+  if (err) return { ok: false, error: err };
+  if (!USER_ROLES[newRole]) return { ok: false, error: 'Invalid role.' };
+  const target = (db.users || []).find((u) => u.id === targetUserId);
+  if (!target) return { ok: false, error: 'User not found.' };
+  if (getUserStatus(target) === 'active' && isAdminRole(target.role) && !isAdminRole(newRole) && countActiveAdmins(db.users) <= 1) {
+    return { ok: false, error: 'Cannot demote the last remaining active Admin account.' };
+  }
+  const prevLabel = USER_ROLES[target.role]?.label || target.role;
+  target.role = newRole;
+  target.requestedRole = newRole;
+  appendAuditLog(db, actorUser, 'CHANGE_ROLE', target, `${prevLabel} -> ${USER_ROLES[newRole].label}`);
+  return { ok: true, user: target };
 }
 
 // --- Historical Multi-Instructor Seed Generator (for realistic first-run & Admin queries) ---
 function createSeededDatabase(matchmakerFns, nowDate = new Date()) {
   const { generateMatchups, buildGr1Context } = matchmakerFns;
   const users = [
-    createUserRecord({ id: 'usr_director', username: 'director', displayName: 'LTC Reynolds (Course Director)', password: 'pe315admin', role: 'course_director' }),
-    createUserRecord({ id: 'usr_coord', username: 'coordinator', displayName: 'MAJ Morales (Area Coordinator)', password: 'pe315coord', role: 'area_coordinator' }),
-    createUserRecord({ id: 'usr_smith', username: 'cpt.smith', displayName: 'CPT Smith', password: 'combatives', role: 'instructor' }),
-    createUserRecord({ id: 'usr_alvarez', username: 'maj.alvarez', displayName: 'MAJ Alvarez', password: 'combatives', role: 'instructor' }),
+    createUserRecord({ id: 'usr_director', username: 'director', displayName: 'LTC Reynolds (Course Director)', password: 'pe315admin', role: 'course_director', status: 'active' }),
+    createUserRecord({ id: 'usr_coord', username: 'coordinator', displayName: 'MAJ Morales (Area Coordinator)', password: 'pe315coord', role: 'area_coordinator', status: 'active' }),
+    createUserRecord({ id: 'usr_smith', username: 'cpt.smith', displayName: 'CPT Smith', password: 'combatives', role: 'instructor', status: 'active', approvedBy: 'LTC Reynolds (Course Director)' }),
+    createUserRecord({ id: 'usr_alvarez', username: 'maj.alvarez', displayName: 'MAJ Alvarez', password: 'combatives', role: 'instructor', status: 'active', approvedBy: 'LTC Reynolds (Course Director)' }),
+    createUserRecord({ id: 'usr_patel_pending', username: 'lt.patel', displayName: '1LT Patel', password: 'combatives', role: 'instructor', requestedRole: 'instructor', status: 'pending' }),
   ];
 
   const daysAgoIso = (daysAgo) => {
@@ -290,6 +432,19 @@ function createSeededDatabase(matchmakerFns, nowDate = new Date()) {
     users,
     userPrefs: {}, // { [userId]: { learning, lastContext: { year, goSelect, goCustom, sectionSelect, sectionCustom } } }
     sections,
+    auditLog: [
+      {
+        id: 'aud_seed_1',
+        at: nowDate.toISOString(),
+        actorId: 'usr_patel_pending',
+        actorName: '1LT Patel',
+        action: 'REQUEST_ACCESS',
+        targetId: 'usr_patel_pending',
+        targetUsername: 'lt.patel',
+        targetName: '1LT Patel',
+        detail: 'Requested Instructor access (awaiting Admin approval)',
+      },
+    ],
   };
 }
 
@@ -732,6 +887,9 @@ if (typeof module !== 'undefined' && module.exports) {
     SECTION_OPTIONS,
     USER_ROLES,
     isAdminRole,
+    getUserStatus,
+    countActiveAdmins,
+    appendAuditLog,
     sha256Hex,
     hashPassword,
     buildSectionKey,
@@ -740,6 +898,12 @@ if (typeof module !== 'undefined' && module.exports) {
     createUserRecord,
     authenticateUser,
     registerUser,
+    isSessionValid,
+    approveUserAccount,
+    revokeUserAccount,
+    restoreUserAccount,
+    denyPendingUser,
+    updateUserRole,
     createSeededDatabase,
     flattenDatabaseBouts,
     flattenDatabaseGrades,
