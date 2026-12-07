@@ -77,6 +77,22 @@ function createPdfPageCanvas() {
       ops.push(`q ${pdfHexRgb(strokeHex)} RG ${f(lineWidth)} w ${f(x1)} ${py(y1)} m ${f(x2)} ${py(y2)} l S Q`);
     },
 
+    polyline(points, strokeHex = '#0f172a', lineWidth = 0.9) {
+      if (!Array.isArray(points) || points.length === 0) return;
+      ops.push(`q 1 J 1 j ${pdfHexRgb(strokeHex)} RG ${f(lineWidth)} w`);
+      if (points.length === 1) {
+        const [x, y] = points[0];
+        ops.push(`${f(x)} ${py(y)} m ${f(x + 0.4)} ${py(y + 0.4)} l S`);
+      } else {
+        ops.push(`${f(points[0][0])} ${py(points[0][1])} m`);
+        for (let i = 1; i < points.length; i++) {
+          ops.push(`${f(points[i][0])} ${py(points[i][1])} l`);
+        }
+        ops.push('S');
+      }
+      ops.push('Q');
+    },
+
     ellipse(cx, cyTop, rx, ry, strokeHex = '#000000', fillHex = null, lineWidth = 1.1) {
       const k = 0.55228475;
       const cy = PDF_PAGE_H - cyTop;
@@ -145,12 +161,25 @@ function createPdfPageCanvas() {
   };
 }
 
-function drawPe315FighterTablePdf(cv, x0, y0, totalW, rowHeights, fighter, side, isGr2, gr1ScoreVal, doubleNote, showAbility) {
-  const palette = side === 'BLUE'
-    ? { hdrLbl: '#1f4e79', tint: '#d9e2f3', banner: '#5b8fd9', mid: '#9bc2e6', strip: '#d9e2f3' }
-    : { hdrLbl: '#111827', tint: '#bfbfbf', banner: '#595959', mid: '#bfbfbf', strip: '#d9d9d9' };
+const PDF_QUAL_DIMS = [
+  { key: 'basePosture',       label: '1. Base & Posture' },
+  { key: 'handFighting',      label: '2. Hand-Fight & Control' },
+  { key: 'anglesTransitions', label: '3. Angles & Transitions' },
+  { key: 'submissionThreat',  label: '4. Sub Threat & Defense' },
+  { key: 'couragePace',       label: '5. Courage & Pace' },
+];
 
-  const colPcts = [0.175, 0.145, 0.130, 0.140, 0.145, 0.135, 0.130];
+const PDF_TIER_PTS = {
+  'A': 16, 'A-': 15, 'B+': 14, 'B': 13.5, 'B-': 13,
+  'C+': 12, 'C': 11.5, 'C-': 11, 'D': 9.5, 'F': 4, '0': 0,
+};
+
+function drawPe315FighterTablePdf(cv, x0, y0, totalW, rowHeights, fighter, side, isGr2, gr1ScoreVal, doubleNote, showAbility, filledData = null) {
+  const palette = side === 'BLUE'
+    ? { hdrLbl: '#1f4e79', tint: '#d9e2f3', banner: '#1f4e79', mid: '#9bc2e6', strip: '#e8f1fb', accent: '#1d4ed8' }
+    : { hdrLbl: '#111827', tint: '#d4d4d8', banner: '#404040', mid: '#bfbfbf', strip: '#ececec', accent: '#334155' };
+
+  const colPcts = [0.155, 0.115, 0.115, 0.115, 0.125, 0.190, 0.185];
   const colW = colPcts.map((p) => totalW * p);
   const colX = [];
   let acc = x0;
@@ -171,7 +200,7 @@ function drawPe315FighterTablePdf(cv, x0, y0, totalW, rowHeights, fighter, side,
     for (let c = cStart; c < cStart + cSpan; c++) w += colW[c];
     let h = 0;
     for (let r = rStart; r < rStart + rSpan; r++) h += rowHeights[r];
-    cv.rect(colX[cStart], rowY[rStart], w, h, fillHex, '#000000', 0.65);
+    cv.rect(colX[cStart], rowY[rStart], w, h, fillHex, '#000000', 0.6);
     return { x: colX[cStart], y: rowY[rStart], w, h, cx: colX[cStart] + w / 2, cy: rowY[rStart] + h / 2 };
   };
 
@@ -180,182 +209,250 @@ function drawPe315FighterTablePdf(cv, x0, y0, totalW, rowHeights, fighter, side,
   const isM = fighter && fighter.sex === 'M';
   const isF = fighter && fighter.sex === 'F';
 
-  // Row 0: Fighter Header
-  const bName = cellBox(0, 2, 0, 1);
-  cv.text(`Name (${side})`, bName.x + 3, bName.y + 8.5, { font: 'F2', size: 6.8, color: palette.hdrLbl });
+  const hasFilled = Boolean(filledData && filledData.hasData);
+  const rubric = (filledData && filledData.rubric) || null;
+
+  // Row 0: Fighter Header (Name | M/F | Wt + GR1/Skill | TOTAL | GRADE)
+  const bName = cellBox(0, 3, 0, 1);
+  cv.text(`Name (${side})`, bName.x + 3, bName.y + 7.5, { font: 'F2', size: 6.4, color: palette.hdrLbl });
   if (nameStr) {
-    cv.text(nameStr, bName.x + 3, bName.y + 23.5, { font: 'F2', size: 10.5, color: '#000000', maxWidth: bName.w - 6 });
+    cv.text(nameStr, bName.x + 3, bName.y + 19.5, { font: 'F2', size: 9.8, color: '#000000', maxWidth: bName.w - 6 });
   }
 
-  const bSex = cellBox(2, 1, 0, 1);
-  if (isM) cv.ellipse(bSex.cx, bSex.y + bSex.h * 0.30, 8.5, 6.2, '#000000', '#f1f5f9', 1.1);
-  if (isF) cv.ellipse(bSex.cx, bSex.y + bSex.h * 0.72, 8.5, 6.2, '#000000', '#f1f5f9', 1.1);
-  cv.text('M', bSex.cx, bSex.y + bSex.h * 0.30 + 3, { font: 'F2', size: 8.2, color: palette.hdrLbl, align: 'center' });
-  cv.text('F', bSex.cx, bSex.y + bSex.h * 0.72 + 3, { font: 'F2', size: 8.2, color: palette.hdrLbl, align: 'center' });
+  const bSex = cellBox(3, 1, 0, 1);
+  if (isM) cv.ellipse(bSex.cx, bSex.y + bSex.h * 0.30, 7.5, 5.0, '#000000', '#f1f5f9', 1.0);
+  if (isF) cv.ellipse(bSex.cx, bSex.y + bSex.h * 0.72, 7.5, 5.0, '#000000', '#f1f5f9', 1.0);
+  cv.text('M', bSex.cx, bSex.y + bSex.h * 0.30 + 2.6, { font: 'F2', size: 7.4, color: palette.hdrLbl, align: 'center' });
+  cv.text('F', bSex.cx, bSex.y + bSex.h * 0.72 + 2.6, { font: 'F2', size: 7.4, color: palette.hdrLbl, align: 'center' });
 
-  const bWt = cellBox(3, 1, 0, 1);
-  cv.text('Weight', bWt.cx, bWt.y + 8.5, { font: 'F2', size: 6.8, color: palette.hdrLbl, align: 'center' });
-  if (wtStr) cv.text(wtStr, bWt.cx, bWt.y + 23.5, { font: 'F2', size: 10, color: '#000000', align: 'center', maxWidth: bWt.w - 4 });
-
+  const bWt = cellBox(4, 1, 0, 1);
   if (isGr2) {
-    const bGr1 = cellBox(4, 1, 0, 1);
-    cv.text('GR 1 score', bGr1.cx, bGr1.y + 8.5, { font: 'F2', size: 6.8, color: palette.hdrLbl, align: 'center' });
-    if (gr1ScoreVal !== null && gr1ScoreVal !== undefined && gr1ScoreVal !== '') {
-      cv.text(String(gr1ScoreVal), bGr1.cx, bGr1.y + 23.5, { font: 'F2', size: 10.5, color: '#000000', align: 'center' });
-    }
+    cv.text(wtStr ? `${wtStr} lb` : 'Wt', bWt.cx, bWt.y + 8.5, { font: 'F2', size: 6.6, color: palette.hdrLbl, align: 'center', maxWidth: bWt.w - 3 });
+    const gr1Lbl = (gr1ScoreVal !== null && gr1ScoreVal !== undefined && gr1ScoreVal !== '') ? `GR1: ${gr1ScoreVal}` : 'GR1: __';
+    cv.text(gr1Lbl, bWt.cx, bWt.y + 19.5, { font: 'F2', size: 6.8, color: '#0f172a', align: 'center', maxWidth: bWt.w - 3 });
   } else {
-    const bTint = cellBox(4, 1, 0, 1, palette.tint);
-    if (fighter && showAbility) {
-      cv.text(Number(fighter.ability).toFixed(1), bTint.cx, bTint.cy + 3.5, { font: 'F2', size: 9, color: '#000000', align: 'center' });
+    cv.text('Weight', bWt.cx, bWt.y + 7.5, { font: 'F2', size: 6.2, color: palette.hdrLbl, align: 'center' });
+    if (wtStr) {
+      const wtDisp = fighter && showAbility ? `${wtStr} (${Number(fighter.ability).toFixed(1)})` : wtStr;
+      cv.text(wtDisp, bWt.cx, bWt.y + 19.5, { font: 'F2', size: 8.2, color: '#000000', align: 'center', maxWidth: bWt.w - 3 });
     }
   }
 
-  const bTot = cellBox(5, 1, 0, 1);
-  cv.text('Total', bTot.cx, bTot.y + 8.5, { font: 'F2', size: 6.8, color: palette.hdrLbl, align: 'center' });
-  cv.text('Score:', bTot.cx, bTot.y + 16.5, { font: 'F2', size: 6.8, color: palette.hdrLbl, align: 'center' });
+  const bTot = cellBox(5, 1, 0, 1, palette.strip);
+  cv.text('TOTAL (0-100)', bTot.cx, bTot.y + 7.5, { font: 'F2', size: 6.0, color: palette.hdrLbl, align: 'center' });
+  if (hasFilled && filledData.total !== null && filledData.total !== undefined) {
+    cv.text(String(filledData.total), bTot.cx, bTot.y + 20.0, { font: 'F2', size: 11.2, color: '#000000', align: 'center' });
+  }
 
-  const bGrd = cellBox(6, 1, 0, 1);
-  cv.text('Grade:', bGrd.cx, bGrd.y + 8.5, { font: 'F2', size: 6.8, color: palette.hdrLbl, align: 'center' });
+  const bGrd = cellBox(6, 1, 0, 1, palette.strip);
+  cv.text('GRADE', bGrd.cx, bGrd.y + 7.5, { font: 'F2', size: 6.2, color: palette.hdrLbl, align: 'center' });
+  if (hasFilled && filledData.grade && filledData.grade !== '-') {
+    cv.text(String(filledData.grade), bGrd.cx, bGrd.y + 20.0, { font: 'F2', size: 11.2, color: palette.accent, align: 'center' });
+  }
 
-  // Row 1: GUARD banner
-  const r1c0 = cellBox(0, 1, 1, 1);
-  cv.text('GUARD', r1c0.cx, r1c0.cy + 2.8, { font: 'F2', size: 7.8, align: 'center' });
-  const r1c1 = cellBox(1, 4, 1, 1, palette.banner);
-  cv.text('I = 5 Points    + = 10 points', r1c1.cx, r1c1.cy + 2.8, { font: 'F2', size: 7.8, color: '#ffffff', align: 'center' });
-  const r1c5 = cellBox(5, 1, 1, 1, palette.mid);
-  cv.text('Sweep', r1c5.cx, r1c5.cy + 2.8, { font: 'F2', size: 7.5, align: 'center' });
-  cellBox(6, 1, 1, 1);
+  // Row 1: Quantitative Section Banner
+  const r1Left = cellBox(0, 5, 1, 1, palette.banner);
+  cv.text('QUANTITATIVE (MAX 20 PTS):   / = 5 pts    + = 10 pts', r1Left.cx, r1Left.cy + 2.5, { font: 'F2', size: 6.8, color: '#ffffff', align: 'center', maxWidth: r1Left.w - 4 });
+  const r1Right = cellBox(5, 2, 1, 1, palette.mid);
+  const quantStr = hasFilled && filledData.quant !== null && filledData.quant !== undefined
+    ? `Quant (20): ${filledData.quant} / 20`
+    : 'Quant (20): ____ / 20';
+  cv.text(quantStr, r1Right.cx, r1Right.cy + 2.5, { font: 'F2', size: 7.0, color: '#000000', align: 'center' });
 
-  // Row 2: DOM. header
-  const r2Labels = ['DOM.', 'Guard', 'Side Mt', 'Front Mt', 'Knee Mt', 'Pass', ''];
-  r2Labels.forEach((lbl, idx) => {
-    const box = cellBox(idx, 1, 2, 1, idx >= 1 && idx <= 5 ? palette.mid : null);
-    if (lbl) cv.text(lbl, box.cx, box.cy + 2.6, { font: 'F2', size: 7.2, align: 'center', maxWidth: box.w - 3 });
+  // Row 2: Quantitative Column Subheaders
+  const r2Headers = ['SUBS', 'Guard', 'Side Mt', 'Front Mt', 'Knee/Rear', 'ADVANCEMENT', 'POSITION'];
+  r2Headers.forEach((lbl, idx) => {
+    const box = cellBox(idx, 1, 2, 1, idx === 0 ? palette.strip : palette.mid);
+    cv.text(lbl, box.cx, box.cy + 2.4, { font: 'F2', size: 6.4, align: 'center', maxWidth: box.w - 3 });
   });
 
-  // Rows 3..6: Submissions & Blocked Black Cells
-  const gridRows = [
-    { left: 'Armbar',   right: 'Side Mt',   blacks: [2],    rearMtCol: -1 },
-    { left: 'Americana', right: 'Knee Mt.', blacks: [1, 4], rearMtCol: -1 },
-    { left: 'Kimura',   right: 'Front Mt.', blacks: [3],    rearMtCol: 4 },
-    { left: 'Choke',    right: 'Fig 4',     blacks: [],     rearMtCol: -1 },
+  // Rows 3..6: 4x4 Submissions + 4 Advancements + 4 Positions
+  const subRows = [
+    { key: 'armbar',    label: 'Armbar',    advKey: 'sweep',     advLbl: 'Sweep',     posKey: 'sideMt',   posLbl: 'Side Mt' },
+    { key: 'americana', label: 'Americana', advKey: 'pass',      advLbl: 'Pass',      posKey: 'kneeMt',   posLbl: 'Knee Mt' },
+    { key: 'kimura',    label: 'Kimura',    advKey: 'escapeRev', advLbl: 'Esc/Rev',   posKey: 'frontMt',  posLbl: 'Front Mt' },
+    { key: 'choke',     label: 'Choke',     advKey: 'takeBack',  advLbl: 'Take Back', posKey: 'rearFig4', posLbl: 'Rear/Fig4' },
   ];
-  gridRows.forEach((gr, offset) => {
+  const subColKeys = ['guard', 'sideMt', 'frontMt', 'kneeRear'];
+
+  subRows.forEach((sr, offset) => {
     const rIdx = 3 + offset;
-    const leftBox = cellBox(0, 1, rIdx, 1, palette.mid);
-    cv.text(gr.left, leftBox.cx, leftBox.cy + 2.6, { font: 'F2', size: 7.3, align: 'center', maxWidth: leftBox.w - 3 });
-    for (let c = 1; c <= 4; c++) {
-      if (gr.blacks.includes(c)) {
-        cellBox(c, 1, rIdx, 1, '#000000');
-      } else if (gr.rearMtCol === c) {
-        const rmBox = cellBox(c, 1, rIdx, 1, palette.mid);
-        cv.text('REAR MT.', rmBox.cx, rmBox.cy + 2.6, { font: 'F2', size: 6.9, align: 'center', underline: true, maxWidth: rmBox.w - 3 });
-      } else {
-        cellBox(c, 1, rIdx, 1);
+    const leftBox = cellBox(0, 1, rIdx, 1, palette.strip);
+    cv.text(sr.label, leftBox.cx, leftBox.cy + 2.4, { font: 'F2', size: 6.8, align: 'center', maxWidth: leftBox.w - 3 });
+
+    for (let c = 0; c < 4; c++) {
+      const cBox = cellBox(1 + c, 1, rIdx, 1, '#ffffff');
+      const val = rubric && rubric.quant && rubric.quant.submissions ? rubric.quant.submissions[`${sr.key}_${subColKeys[c]}`] : '';
+      if (hasFilled && val) {
+        const hasPlus = String(val).includes('+');
+        cv.text(val, cBox.cx, cBox.cy + (hasPlus ? 3.8 : 2.8), { font: 'F2', size: hasPlus ? 11.8 : 8.5, color: palette.accent, align: 'center', maxWidth: cBox.w - 3 });
       }
     }
-    const rightBox = cellBox(5, 1, rIdx, 1, palette.mid);
-    cv.text(gr.right, rightBox.cx, rightBox.cy + 2.6, { font: 'F2', size: 7.2, align: 'center', maxWidth: rightBox.w - 3 });
-    cellBox(6, 1, rIdx, 1);
-  });
 
-  // Row 7: Grappling- MAX 80 Points
-  const r7c0 = cellBox(0, 5, 7, 1, palette.banner);
-  cv.text('Grappling- MAX 80 Points', r7c0.cx, r7c0.cy + 2.8, { font: 'F4', size: 7.8, color: '#ffffff', align: 'center' });
-  const r7c5 = cellBox(5, 1, 7, 1, palette.mid);
-  cv.text('Rear Mt.', r7c5.cx, r7c5.cy + 2.6, { font: 'F2', size: 7.2, align: 'center' });
-  cellBox(6, 1, 7, 1);
-
-  // Row 8: sustain/improve strip
-  const r8 = cellBox(0, 7, 8, 1, palette.strip);
-  const sustainItems = [
-    { txt: 'sustain/improve:', frac: 0.02, align: 'left', underline: true },
-    { txt: 'Aggression', frac: 0.36, align: 'center' },
-    { txt: 'Position', frac: 0.54, align: 'center' },
-    { txt: 'Transition', frac: 0.72, align: 'center' },
-    { txt: 'Submission', frac: 0.90, align: 'center' },
-  ];
-  sustainItems.forEach((it) => {
-    cv.text(it.txt, r8.x + r8.w * it.frac, r8.cy + 2.6, { font: 'F2', size: 7.1, align: it.align, underline: it.underline });
-  });
-
-  // Rows 9..10: Bottom section (GR 1 Hour of Power vs GR 2 Courage + App of Tech)
-  if (isGr2) {
-    const bCour = cellBox(0, 1, 9, 1, palette.banner);
-    cv.text('Courage', bCour.x + bCour.w - 3, bCour.y + 8.5, { font: 'F2', size: 6.9, color: '#ffffff', align: 'right' });
-    cv.text('-10 to 10', bCour.x + bCour.w - 3, bCour.y + 16.5, { font: 'F2', size: 6.9, color: '#ffffff', align: 'right' });
-    cellBox(1, 1, 9, 1);
-
-    const bApp = cellBox(0, 1, 10, 1, palette.banner);
-    cv.text('App of Tech.', bApp.x + bApp.w - 3, bApp.y + 8.5, { font: 'F2', size: 6.8, color: '#ffffff', align: 'right', maxWidth: bApp.w - 4 });
-    cv.text('-10 to 10', bApp.x + bApp.w - 3, bApp.y + 16.5, { font: 'F2', size: 6.9, color: '#ffffff', align: 'right' });
-    cellBox(1, 1, 10, 1);
-
-    const bMax = cellBox(2, 1, 9, 2, palette.mid);
-    cv.text('Max', bMax.cx, bMax.cy - 1, { font: 'F4', size: 7.4, align: 'center' });
-    cv.text('20 pts.', bMax.cx, bMax.cy + 8.5, { font: 'F4', size: 7.4, align: 'center' });
-
-    const bCom = cellBox(3, 4, 9, 2);
-    cv.text('Comments:', bCom.x + 3.5, bCom.y + 9.5, { font: 'F2', size: 7.2, underline: true });
-    if (doubleNote) {
-      cv.text(doubleNote, bCom.x + 3.5, bCom.y + 20.5, { font: 'F2', size: 6.6, color: '#b91c1c', maxWidth: bCom.w - 7 });
+    // Col 5: Advancement label + tally box
+    const advBox = cellBox(5, 1, rIdx, 1, '#ffffff');
+    const advSplit = advBox.x + advBox.w * 0.62;
+    cv.rect(advBox.x, advBox.y, advBox.w * 0.62, advBox.h, palette.strip, '#000000', 0.45);
+    cv.text(sr.advLbl, advBox.x + 2.5, advBox.cy + 2.4, { font: 'F2', size: 6.4, maxWidth: advBox.w * 0.58 });
+    const advVal = rubric && rubric.quant && rubric.quant.advancements ? rubric.quant.advancements[sr.advKey] : '';
+    if (hasFilled && advVal) {
+      cv.text(advVal, advSplit + (advBox.w * 0.38) / 2, advBox.cy + 2.8, { font: 'F2', size: 8.2, color: palette.accent, align: 'center' });
     }
+
+    // Col 6: Position label + tally box
+    const posBox = cellBox(6, 1, rIdx, 1, '#ffffff');
+    const posSplit = posBox.x + posBox.w * 0.62;
+    cv.rect(posBox.x, posBox.y, posBox.w * 0.62, posBox.h, palette.strip, '#000000', 0.45);
+    cv.text(sr.posLbl, posBox.x + 2.5, posBox.cy + 2.4, { font: 'F2', size: 6.4, maxWidth: posBox.w * 0.58 });
+    const posVal = rubric && rubric.quant && rubric.quant.positions ? rubric.quant.positions[sr.posKey] : '';
+    if (hasFilled && posVal) {
+      cv.text(posVal, posSplit + (posBox.w * 0.38) / 2, posBox.cy + 2.8, { font: 'F2', size: 8.2, color: palette.accent, align: 'center' });
+    }
+  });
+
+  // Row 7: Qualitative Section Banner
+  const r7Left = cellBox(0, 5, 7, 1, palette.banner);
+  cv.text('QUALITATIVE RUBRIC (MAX 80 PTS — 5 x 16 pts +/-)', r7Left.cx, r7Left.cy + 2.5, { font: 'F2', size: 6.7, color: '#ffffff', align: 'center', maxWidth: r7Left.w - 4 });
+  const r7Tier = cellBox(5, 1, 7, 1, palette.mid);
+  cv.text('Tier (+/-)', r7Tier.cx, r7Tier.cy + 2.5, { font: 'F2', size: 6.6, align: 'center' });
+  const r7Pts = cellBox(6, 1, 7, 1, palette.mid);
+  const qualStr = hasFilled && filledData.qual !== null && filledData.qual !== undefined
+    ? `Qual: ${filledData.qual}/80`
+    : 'Qual (80)';
+  cv.text(qualStr, r7Pts.cx, r7Pts.cy + 2.5, { font: 'F2', size: 6.6, align: 'center' });
+
+  // Rows 8..12: 5 Qualitative Dimensions
+  PDF_QUAL_DIMS.forEach((dim, idx) => {
+    const rIdx = 8 + idx;
+    const dBox = cellBox(0, 5, rIdx, 1, idx % 2 === 1 ? '#f8fafc' : '#ffffff');
+    cv.text(dim.label, dBox.x + 3.5, dBox.cy + 2.4, { font: 'F2', size: 6.9, color: '#0f172a', maxWidth: dBox.w - 6 });
+
+    const tBox = cellBox(5, 1, rIdx, 1, '#ffffff');
+    const pBox = cellBox(6, 1, rIdx, 1, '#ffffff');
+    const tierCode = rubric && rubric.qual ? rubric.qual[dim.key] : '';
+    if (hasFilled && tierCode) {
+      cv.text(tierCode, tBox.cx, tBox.cy + 2.6, { font: 'F2', size: 8.0, color: palette.accent, align: 'center' });
+      const pts = PDF_TIER_PTS[tierCode];
+      if (pts !== undefined) {
+        cv.text(`${pts} / 16`, pBox.cx, pBox.cy + 2.5, { font: 'F2', size: 7.2, color: '#0f172a', align: 'center' });
+      }
+    } else {
+      cv.text('/ 16', pBox.x + pBox.w - 4, pBox.cy + 2.4, { font: 'F1', size: 6.4, color: '#64748b', align: 'right' });
+    }
+  });
+
+  // Row 13: ROE / Safety / Bearing Deduction
+  const r13Left = cellBox(0, 5, 13, 1, '#fef2f2');
+  cv.text('ROE / Safety / Bearing Deduction (0 or negative):', r13Left.x + 3.5, r13Left.cy + 2.4, { font: 'F2', size: 6.6, color: '#991b1b', maxWidth: r13Left.w - 6 });
+  const r13Lbl = cellBox(5, 1, 13, 1, '#fee2e2');
+  cv.text('ROE Adj', r13Lbl.cx, r13Lbl.cy + 2.4, { font: 'F2', size: 6.6, color: '#991b1b', align: 'center' });
+  const r13Val = cellBox(6, 1, 13, 1, '#ffffff');
+  if (hasFilled && filledData.roeAdj !== undefined && filledData.roeAdj !== null) {
+    cv.text(String(filledData.roeAdj), r13Val.cx, r13Val.cy + 2.6, { font: 'F2', size: 7.8, color: Number(filledData.roeAdj) < 0 ? '#dc2626' : '#0f172a', align: 'center' });
   } else {
-    const bHopHdr = cellBox(0, 1, 9, 1, palette.mid);
-    cv.text('Hour of Power', bHopHdr.cx, bHopHdr.y + 9, { font: 'F4', size: 6.8, align: 'center', maxWidth: bHopHdr.w - 3 });
-    cv.text('Max 20 Points', bHopHdr.cx, bHopHdr.y + 17.5, { font: 'F4', size: 6.8, align: 'center', maxWidth: bHopHdr.w - 3 });
-    cellBox(0, 1, 10, 1);
+    cv.text('0', r13Val.cx, r13Val.cy + 2.4, { font: 'F1', size: 6.6, color: '#94a3b8', align: 'center' });
+  }
 
-    const bCom = cellBox(1, 6, 9, 2);
-    cv.text('Comments:', bCom.x + 3.5, bCom.y + 9.5, { font: 'F2', size: 7.2, underline: true });
-    if (doubleNote) {
-      cv.text(doubleNote, bCom.x + 3.5, bCom.y + 20.5, { font: 'F2', size: 6.8, color: '#b91c1c', maxWidth: bCom.w - 7 });
-    }
+  // Row 14: Sustain / Improve Comments + Double/Guest notes
+  const bCom = cellBox(0, 7, 14, 1, '#ffffff');
+  cv.text('Sustain / Improve Comments:', bCom.x + 3.5, bCom.y + 8.5, { font: 'F2', size: 6.7, underline: true });
+  let nextLineY = bCom.y + 18.5;
+  if (doubleNote) {
+    cv.text(doubleNote, bCom.x + 3.5, nextLineY, { font: 'F2', size: 6.3, color: '#b91c1c', maxWidth: bCom.w - 7 });
+    nextLineY += 10;
+  }
+  const commentTxt = hasFilled && rubric && rubric.comments ? rubric.comments.trim() : '';
+  if (commentTxt) {
+    const rawLines = commentTxt.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const maxLines = doubleNote ? 1 : 2;
+    const renderLines = rawLines.length > 1
+      ? rawLines.slice(0, maxLines)
+      : (commentTxt.length > 78 && maxLines === 2
+          ? [commentTxt.slice(0, 78).trim(), commentTxt.slice(78).trim()]
+          : [commentTxt]);
+    renderLines.forEach((ln) => {
+      cv.text(ln, bCom.x + 3.5, nextLineY, { font: 'F1', size: 6.5, color: '#0f172a', maxWidth: bCom.w - 7 });
+      nextLineY += 9.5;
+    });
+  }
+  const inkStrokes = hasFilled && rubric && Array.isArray(rubric.notesStrokes) ? rubric.notesStrokes : [];
+  if (inkStrokes.length > 0) {
+    const padX = bCom.x + 4;
+    const padY = Math.max(bCom.y + 11, nextLineY - 5);
+    const padW = bCom.w - 8;
+    const padH = Math.max(14, (bCom.y + bCom.h - 2) - padY);
+    const colorMap = { ink: '#0f172a', blue: '#1d4ed8', red: '#dc2626' };
+    inkStrokes.forEach((st) => {
+      if (!st || !Array.isArray(st.pts) || st.pts.length === 0) return;
+      const mapped = st.pts.map(([nx, ny]) => [padX + nx * padW, padY + ny * padH]);
+      cv.polyline(mapped, colorMap[st.color] || '#0f172a', 0.85);
+    });
   }
 }
 
-function drawGradeScalePdf(cv, x, y, w, rowH, hdrH) {
+function drawGradeScalePdf(cv, x, y, w, blockH) {
   const rows = [
-    ['90-100', 'A'], ['80-89', 'A-'], ['70-79', 'B+'], ['60-69', 'B'], ['40-59', 'B-'],
-    ['30-39', 'C+'], ['20-29', 'C'], ['10-19', 'C-'], ['1-9', 'D'], ['0', 'F'],
+    ['93-100', 'A'], ['90-92', 'A-'], ['87-89', 'B+'], ['83-86', 'B'], ['80-82', 'B-'],
+    ['77-79', 'C+'], ['73-76', 'C'], ['70-72', 'C-'], ['60-69', 'D'], ['0-59', 'F'],
   ];
-  const totalH = hdrH + rows.length * rowH;
-  cv.rect(x, y, w, totalH, '#c5be97', '#000000', 1.1);
-  cv.line(x, y + hdrH, x + w, y + hdrH, '#000000', 1.1);
-  cv.text('Grade Scale:', x + w / 2, y + hdrH * 0.68, { font: 'F2', size: 7.4, align: 'center' });
+  const hdrH = 15;
+  const rowH = 13.5;
+  const scaleH = hdrH + rows.length * rowH; // 150 pt
+  cv.rect(x, y, w, scaleH, '#f5f0dc', '#000000', 1.0);
+  cv.line(x, y + hdrH, x + w, y + hdrH, '#000000', 1.0);
+  cv.text('Grade Scale', x + w / 2, y + hdrH * 0.70, { font: 'F2', size: 7.0, align: 'center' });
 
-  const splitX = x + w * 0.63;
+  const splitX = x + w * 0.62;
   rows.forEach(([range, grade], i) => {
     const ry = y + hdrH + i * rowH;
-    if (i > 0) cv.line(x, ry, x + w, ry, '#000000', 0.65);
-    cv.line(splitX, ry, splitX, ry + rowH, '#000000', 0.65);
-    cv.text(range, splitX - 2.5, ry + rowH * 0.72, { font: 'F1', size: 7.2, align: 'right' });
-    cv.text(grade, splitX + 2.5, ry + rowH * 0.72, { font: 'F2', size: 7.3, align: 'left' });
+    if (i > 0) cv.line(x, ry, x + w, ry, '#000000', 0.55);
+    cv.line(splitX, ry, splitX, ry + rowH, '#000000', 0.55);
+    cv.text(range, splitX - 2, ry + rowH * 0.72, { font: 'F1', size: 6.7, align: 'right' });
+    cv.text(grade, splitX + 2.5, ry + rowH * 0.72, { font: 'F2', size: 6.9, align: 'left' });
+  });
+
+  // 80/20 Rubric Tier Points Reference Key below Grade Scale
+  const keyY = y + scaleH + 6;
+  const keyH = Math.max(70, blockH - scaleH - 6);
+  cv.rect(x, keyY, w, keyH, '#f8fafc', '#000000', 0.9);
+  cv.rect(x, keyY, w, 13, '#1e293b', '#000000', 0.7);
+  cv.text('80/20 KEY', x + w / 2, keyY + 9.2, { font: 'F2', size: 6.6, color: '#ffffff', align: 'center' });
+  const keyLines = [
+    'Quant: 20 max',
+    '/ = 5   + = 10',
+    'Qual: 5 x 16',
+    'A=16   A-=15',
+    'B+=14  B=13.5',
+    'B-=13  C+=12',
+    'C=11.5 C-=11',
+    'D=9.5  F=4',
+  ];
+  keyLines.forEach((line, idx) => {
+    cv.text(line, x + w / 2, keyY + 22 + idx * 9.5, { font: idx < 3 ? 'F2' : 'F1', size: 6.0, color: '#0f172a', align: 'center', maxWidth: w - 4 });
   });
 }
 
-function drawBoutBlockPdf(cv, x, y, totalW, matchup, grLabel, isGr2, gr1Scores, showAbility) {
-  const railW = 30;
-  const gap = 5.5;
-  const scaleW = 54;
-  const vsW = 17;
-  const mainW = totalW - railW - gap - scaleW - gap;
+function drawBoutBlockPdf(cv, x, y, totalW, matchup, grLabel, isGr2, gr1Scores, showAbility, boutScoreEntry = null) {
+  const railW = 26;
+  const gap = 5;
+  const scaleW = 58;
+  const vsW = 15;
+  const mainW = totalW - railW - gap - scaleW;
   const sideW = (mainW - vsW) / 2;
 
-  const rowHeights = isGr2
-    ? [38, 15.5, 15, 15, 15, 15, 15, 15.5, 15.5, 25, 25] // sum = 204.5 pt
-    : [40, 16, 16, 16, 16, 16, 16, 16, 16, 26, 26]; // sum = 220 pt
+  // 15 rows summing to 252 pt
+  const rowHeights = [24, 13, 12, 13.5, 13.5, 13.5, 13.5, 13, 15.8, 15.8, 15.8, 15.8, 15.8, 14.5, 42.5];
   const blockH = rowHeights.reduce((a, b) => a + b, 0);
 
   // Left rail: FIGHT # box + vertical rotated GR label
-  const fightBoxH = 48;
-  cv.rect(x, y, railW, fightBoxH, '#ffffff', '#000000', 1.1);
-  cv.text('FIGHT', x + railW / 2, y + 11, { font: 'F2', size: 7.4, align: 'center' });
-  cv.text('#', x + railW / 2, y + 19.5, { font: 'F2', size: 7.4, align: 'center' });
+  const fightBoxH = 44;
+  cv.rect(x, y, railW, fightBoxH, '#ffffff', '#000000', 1.0);
+  cv.text('FIGHT', x + railW / 2, y + 10.5, { font: 'F2', size: 6.8, align: 'center' });
+  cv.text('#', x + railW / 2, y + 18, { font: 'F2', size: 6.8, align: 'center' });
   if (matchup && matchup.matchNumber !== undefined) {
-    cv.text(String(matchup.matchNumber), x + railW / 2, y + 38.5, { font: 'F2', size: 15, align: 'center' });
+    cv.text(String(matchup.matchNumber), x + railW / 2, y + 36, { font: 'F2', size: 14, align: 'center' });
   }
-  cv.rotatedText90CCW(grLabel, x + railW / 2, y + fightBoxH + (blockH - fightBoxH) / 2, { font: 'F2', size: 20 });
+  cv.rotatedText90CCW(grLabel, x + railW / 2, y + fightBoxH + (blockH - fightBoxH) / 2, { font: 'F2', size: 18 });
 
   // Main bordered bout grid (BLUE | VS | GRAY)
   const gridX = x + railW;
@@ -378,21 +475,37 @@ function drawBoutBlockPdf(cv, x, y, totalW, matchup, grLabel, isGr2, gr1Scores, 
     noteB = buildNote(fighterB, Boolean(matchup.doubleFighterId && fighterB && fighterB.id === matchup.doubleFighterId));
   }
 
-  drawPe315FighterTablePdf(cv, gridX, y, sideW, rowHeights, fighterA, 'BLUE', isGr2, scA, noteA, showAbility);
+  const extractSideFilled = (entry, suffix) => {
+    if (!entry) return null;
+    const total = entry[`score${suffix}`];
+    const quant = entry[`quant${suffix}`];
+    const qual = entry[`qual${suffix}`];
+    const roeAdj = entry[`roe${suffix}`];
+    const grade = entry[`grade${suffix}`];
+    const rubric = entry[`rubric${suffix}`] || null;
+    const hasData = (total !== null && total !== undefined && total !== '') || Boolean(rubric);
+    if (!hasData) return null;
+    return { hasData: true, total, quant, qual, roeAdj: roeAdj ?? 0, grade, rubric };
+  };
+
+  const filledA = extractSideFilled(boutScoreEntry, 'A');
+  const filledB = extractSideFilled(boutScoreEntry, 'B');
+
+  drawPe315FighterTablePdf(cv, gridX, y, sideW, rowHeights, fighterA, 'BLUE', isGr2, scA, noteA, showAbility, filledA);
 
   // Center black VS bar
   const vsX = gridX + sideW;
   cv.rect(vsX, y, vsW, blockH, '#000000', '#000000', 0.8);
-  cv.text('VS', vsX + vsW / 2, y + 25, { font: 'F2', size: 11, color: '#ffffff', align: 'center' });
+  cv.text('VS', vsX + vsW / 2, y + 18, { font: 'F2', size: 9.5, color: '#ffffff', align: 'center' });
 
-  drawPe315FighterTablePdf(cv, vsX + vsW, y, sideW, rowHeights, fighterB, 'GRAY', isGr2, scB, noteB, showAbility);
+  drawPe315FighterTablePdf(cv, vsX + vsW, y, sideW, rowHeights, fighterB, 'GRAY', isGr2, scB, noteB, showAbility, filledB);
 
   // Outer heavy border on main grid
-  cv.rect(gridX, y, mainW, blockH, null, '#000000', 1.25);
+  cv.rect(gridX, y, mainW, blockH, null, '#000000', 1.2);
 
-  // Right-hand khaki Grade Scale table
+  // Right-hand Grade Scale + 80/20 Key table
   const scaleX = gridX + mainW + gap;
-  drawGradeScalePdf(cv, scaleX, y, scaleW, isGr2 ? 15.0 : 15.8, 18);
+  drawGradeScalePdf(cv, scaleX, y, scaleW, blockH);
 
   return blockH;
 }
@@ -407,13 +520,6 @@ function assemblePdf14(pageStreams) {
     offset += b.length;
   };
 
-  // Objects layout:
-  // 1: Catalog
-  // 2: Pages
-  // 3..6: Base-14 Fonts (F1 Helvetica, F2 Helvetica-Bold, F3 Helvetica-Oblique, F4 Helvetica-BoldOblique)
-  // For each page i (0..N-1):
-  //   pageObj = 7 + i*2
-  //   streamObj = 8 + i*2
   const nPages = pageStreams.length;
   const totalObjs = 6 + nPages * 2;
   const offsets = new Array(totalObjs + 1).fill(0);
@@ -468,11 +574,11 @@ function assemblePdf14(pageStreams) {
 }
 
 /**
- * Generates a vector US Letter Landscape PDF containing official PE 315 GR 1 or GR 2 sheets
- * (2 bouts / 4 people per page).
+ * Generates a vector US Letter Landscape PDF containing official PE 315 80/20 (+/-)
+ * GR 1 or GR 2 gradesheets (2 bouts / 4 people per page) + Blank Ad-Hoc Sheets + Ad-Hoc Swap Pods.
  *
  * @param {Array} matchups Approved matchup objects
- * @param {Object} opts { isGr2, course, grLabel, instructor, section, goVal, dateStr, gr1Scores, showAbility }
+ * @param {Object} opts { isGr2, course, grLabel, instructor, section, goVal, dateStr, gr1Scores, showAbility, boutScores, includeFilledScores, blankPages, adHocGroups, crossSectionFlags }
  * @returns {Uint8Array} Ready-to-save PDF binary
  */
 function buildPe315SheetsPdf(matchups, opts = {}) {
@@ -485,87 +591,72 @@ function buildPe315SheetsPdf(matchups, opts = {}) {
   const dateStr = opts.dateStr || '';
   const gr1Scores = opts.gr1Scores || null;
   const showAbility = Boolean(opts.showAbility);
+  const boutScores = opts.includeFilledScores && opts.boutScores ? opts.boutScores : null;
   const blankPages = opts.blankPages !== undefined ? Math.max(0, Number(opts.blankPages) || 0) : 2;
 
   const marginX = 18;
   const contentW = PDF_PAGE_W - marginX * 2; // 756 pt (10.5 in)
   const pageStreams = [];
 
-  const appendBoutSheetPage = (bout1, bout2, pageNum, isBlankSheet = false) => {
+  const appendBoutSheetPage = (bout1, idx1, bout2, idx2, pageNum, isBlankSheet = false) => {
     const cv = createPdfPageCanvas();
     cv.rect(0, 0, PDF_PAGE_W, PDF_PAGE_H, '#ffffff');
 
-    const hdrY = 36;
-    cv.text(course, marginX, hdrY, { font: 'F2', size: 17 });
-    cv.text(grLabel, PDF_PAGE_W - marginX, hdrY + 2, { font: 'F2', size: 23, align: 'right' });
+    const hdrY = 30;
+    cv.text(course, marginX, hdrY, { font: 'F2', size: 16 });
+    cv.text(`${grLabel} (80/20)`, PDF_PAGE_W - marginX, hdrY + 1, { font: 'F2', size: 17, align: 'right' });
 
     const drawMetaField = (label, val, x, lineLen) => {
-      cv.text(label, x, hdrY - 1, { font: 'F2', size: 8.5 });
-      const lw = pdfEstTextWidth(label, 8.5, true) + 3;
+      cv.text(label, x, hdrY - 1, { font: 'F2', size: 8.0 });
+      const lw = pdfEstTextWidth(label, 8.0, true) + 3;
       const lineX = x + lw;
       cv.line(lineX, hdrY + 1, lineX + lineLen, hdrY + 1, '#9ca3af', 0.7);
-      if (val) cv.text(val, lineX + 3, hdrY - 1, { font: 'F2', size: 8.5, maxWidth: lineLen - 4 });
+      if (val) cv.text(val, lineX + 3, hdrY - 1, { font: 'F2', size: 8.0, maxWidth: lineLen - 4 });
     };
-    drawMetaField('INSTRUCTOR:', instructor, marginX + 95, 118);
-    drawMetaField('SECTION:', section, marginX + 286, 62);
-    drawMetaField('GO:', goVal, marginX + 402, 46);
-    drawMetaField('DATE:', dateStr, marginX + 478, 92);
+    drawMetaField('INSTRUCTOR:', instructor, marginX + 86, 112);
+    drawMetaField('SECTION:', section, marginX + 266, 56);
+    drawMetaField('GO:', goVal, marginX + 372, 40);
+    drawMetaField('DATE:', dateStr, marginX + 440, 86);
 
-    let curY = 46;
-    const h1 = drawBoutBlockPdf(cv, marginX, curY, contentW, bout1, grLabel, isGr2, gr1Scores, showAbility);
-    curY += h1 + (isGr2 ? 14 : 24);
-    const h2 = drawBoutBlockPdf(cv, marginX, curY, contentW, bout2, grLabel, isGr2, gr1Scores, showAbility);
-    curY += h2 + (isGr2 ? 10 : 18);
+    const score1 = bout1 && boutScores ? (boutScores[bout1.id] || boutScores[String(idx1)] || null) : null;
+    const score2 = bout2 && boutScores ? (boutScores[bout2.id] || boutScores[String(idx2)] || null) : null;
 
-    if (isGr2) {
-      cv.text('Courage:', marginX, curY + 8, { font: 'F2', size: 7.4, underline: true });
-      cv.text(
-        'Actively works to improve position whether DP/NDP, attacks and defends submissions, refuses to yield despite position, discomfort or fear of failure.',
-        marginX + 40,
-        curY + 8,
-        { font: 'F1', size: 7.4, maxWidth: contentW - 40 }
-      );
-      cv.text('NOTE: Taps when appropriate/necessary for safety.', marginX, curY + 19, { font: 'F3', size: 7.4 });
-      cv.text('App of Tech:', marginX, curY + 30, { font: 'F2', size: 7.4, underline: true });
-      cv.text(
-        'Demonstrates sound understanding of fundamental concepts as taught in class by attempting/executing movements and submissions in the proper situation/context with correct form and procedures.',
-        marginX + 53,
-        curY + 30,
-        { font: 'F1', size: 7.4, maxWidth: contentW - 53 }
-      );
-      curY += 40;
-    }
+    let curY = 40;
+    const h1 = drawBoutBlockPdf(cv, marginX, curY, contentW, bout1, grLabel, isGr2, gr1Scores, showAbility, score1);
+    curY += h1 + 10;
+    const h2 = drawBoutBlockPdf(cv, marginX, curY, contentW, bout2, grLabel, isGr2, gr1Scores, showAbility, score2);
+    curY += h2 + 8;
 
-    const warnY = Math.min(curY + 12, PDF_PAGE_H - 36);
+    const warnY = Math.min(curY + 10, PDF_PAGE_H - 34);
     cv.text(
       '*FAILURE TO MEET THE INTENT OF THE GR, COMPLY W/ ROEs, COMPLY W/ INSTRUCTOR DIRECTIONS, &/OR LOSS OF BEARING MAY',
       PDF_PAGE_W / 2,
       warnY,
-      { font: 'F2', size: 8.6, color: '#dc2626', align: 'center' }
+      { font: 'F2', size: 8.0, color: '#dc2626', align: 'center' }
     );
     cv.text(
       'RESULT IN A GRADE DEDUCTION &/OR FAILING GRADE FOR THE GR &/OR COURSE*',
       PDF_PAGE_W / 2,
-      warnY + 11.5,
-      { font: 'F2', size: 8.6, color: '#dc2626', align: 'center' }
+      warnY + 10,
+      { font: 'F2', size: 8.0, color: '#dc2626', align: 'center' }
     );
 
-    const footY = PDF_PAGE_H - 12;
+    const footY = PDF_PAGE_H - 10;
     if (isBlankSheet) {
-      cv.text('BLANK AD-HOC BOUT SHEET (HAND-WRITTEN)', marginX, footY, { font: 'F2', size: 7.4, color: '#475569' });
+      cv.text('BLANK AD-HOC BOUT SHEET (HAND-WRITTEN)', marginX, footY, { font: 'F2', size: 7.2, color: '#475569' });
     }
-    cv.text(`Page ${pageNum}`, PDF_PAGE_W / 2, footY, { font: 'F2', size: 8, align: 'center' });
-    cv.text(isGr2 ? 'last updated 5 Dec 2024' : 'Last update 5 Dec 2024', PDF_PAGE_W - marginX, footY, { font: 'F3', size: 7.2, align: 'right' });
+    cv.text(`Page ${pageNum}`, PDF_PAGE_W / 2, footY, { font: 'F2', size: 7.8, align: 'center' });
+    cv.text('PE 315 80/20 (+/-) Gradesheet v6', PDF_PAGE_W - marginX, footY, { font: 'F3', size: 7.0, align: 'right' });
 
     pageStreams.push(cv.toStream());
   };
 
   for (let i = 0; i < matchups.length; i += 2) {
-    appendBoutSheetPage(matchups[i], matchups[i + 1] || null, pageStreams.length + 1, false);
+    appendBoutSheetPage(matchups[i], i, matchups[i + 1] || null, i + 1, pageStreams.length + 1, false);
   }
 
   for (let b = 0; b < blankPages; b++) {
-    appendBoutSheetPage(null, null, pageStreams.length + 1, true);
+    appendBoutSheetPage(null, -1, null, -1, pageStreams.length + 1, true);
   }
 
   // Optional Ad-Hoc Substitution Pods Landscape Page(s) for easy mat-side no-show swaps

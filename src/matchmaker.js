@@ -141,7 +141,7 @@ function normalizeScore(raw) {
   if (raw === null || raw === undefined || String(raw).trim() === '') return null;
   const num = Number(String(raw).trim());
   if (!Number.isFinite(num)) return null;
-  return Math.round(Math.min(100, Math.max(0, num)));
+  return Math.round(Math.min(100, Math.max(0, num)) * 10) / 10;
 }
 
 function splitDelimitedLine(line, delimiter) {
@@ -262,33 +262,49 @@ function pairKey(a, b) {
  */
 function buildGr1Context(gr1Matchups = [], gr1BoutScores = {}, manualScoreOverrides = {}) {
   const scoresByAthlete = {}; // athleteId -> number[]
-  const bestBreakdown = {}; // athleteId -> { total, grap, hop }
+  const bestBreakdown = {}; // athleteId -> { total, grap, hop, quant, qual, roeAdj, grade }
   const priorPairs = new Set(); // pairKey of all GR 1 bouts
   const appearanceCount = {};
 
-  const recordFighter = (id, totalRaw, grapRaw, hopRaw) => {
+  const recordFighter = (id, totalRaw, grapRaw, hopRaw, quantRaw, qualRaw, roeRaw, gradeRaw) => {
     const s = normalizeScore(totalRaw);
     if (s === null) return;
     if (!scoresByAthlete[id]) scoresByAthlete[id] = [];
     scoresByAthlete[id].push(s);
 
+    const hasQual = qualRaw !== undefined && qualRaw !== null && String(qualRaw).trim() !== '' && Number.isFinite(Number(qualRaw));
+    const hasQuant = quantRaw !== undefined && quantRaw !== null && String(quantRaw).trim() !== '' && Number.isFinite(Number(quantRaw));
+    const hasRoe = roeRaw !== undefined && roeRaw !== null && String(roeRaw).trim() !== '' && Number.isFinite(Number(roeRaw));
     const hasGrap = grapRaw !== undefined && grapRaw !== null && String(grapRaw).trim() !== '' && Number.isFinite(Number(grapRaw));
     const hasHop = hopRaw !== undefined && hopRaw !== null && String(hopRaw).trim() !== '' && Number.isFinite(Number(hopRaw));
-    let hop = hasHop ? Math.max(0, Math.min(20, Number(hopRaw))) : null;
-    let grap = hasGrap ? Math.max(0, Math.min(80, Number(grapRaw))) : null;
+
+    const quantVal = hasQuant ? Math.max(0, Math.min(20, Number(quantRaw))) : null;
+    const qualVal = hasQual ? Math.max(0, Math.min(80, Number(qualRaw))) : null;
+    const roeVal = hasRoe ? Math.max(-100, Math.min(0, Number(roeRaw))) : 0;
+
+    let hop = hasHop ? Math.max(0, Math.min(20, Number(hopRaw))) : (quantVal !== null ? quantVal : null);
+    let grap = hasGrap ? Math.max(0, Math.min(80, Number(grapRaw))) : (qualVal !== null ? qualVal : null);
     if (hop === null && grap === null) {
       // Derive clean split when only Total was entered (preserve sum === s)
       hop = s >= 20 ? 20 : s >= 10 ? 10 : 0;
-      grap = Math.max(0, Math.min(80, s - hop));
-      if (grap + hop !== s) hop = Math.max(0, s - grap);
+      grap = Math.max(0, Math.min(80, Math.round((s - hop) * 10) / 10));
+      if (Math.abs((grap + hop) - s) > 0.01) hop = Math.max(0, Math.round((s - grap) * 10) / 10);
     } else if (hop === null) {
-      hop = Math.max(0, Math.min(20, s - grap));
+      hop = Math.max(0, Math.min(20, Math.round((s - grap) * 10) / 10));
     } else if (grap === null) {
-      grap = Math.max(0, Math.min(80, s - hop));
+      grap = Math.max(0, Math.min(80, Math.round((s - hop) * 10) / 10));
     }
 
     if (!bestBreakdown[id] || s > bestBreakdown[id].total) {
-      bestBreakdown[id] = { total: s, grap, hop };
+      bestBreakdown[id] = {
+        total: s,
+        grap,
+        hop,
+        quant: quantVal !== null ? quantVal : hop,
+        qual: qualVal !== null ? qualVal : grap,
+        roeAdj: roeVal,
+        grade: gradeRaw ? String(gradeRaw) : null,
+      };
     }
   };
 
@@ -298,8 +314,8 @@ function buildGr1Context(gr1Matchups = [], gr1BoutScores = {}, manualScoreOverri
     appearanceCount[m.fighterB.id] = (appearanceCount[m.fighterB.id] || 0) + 1;
 
     const entry = gr1BoutScores[m.id] || gr1BoutScores[String(idx)] || {};
-    recordFighter(m.fighterA.id, entry.scoreA, entry.grapA, entry.hopA);
-    recordFighter(m.fighterB.id, entry.scoreB, entry.grapB, entry.hopB);
+    recordFighter(m.fighterA.id, entry.scoreA, entry.grapA, entry.hopA, entry.quantA, entry.qualA, entry.roeA, entry.gradeA);
+    recordFighter(m.fighterB.id, entry.scoreB, entry.grapB, entry.hopB, entry.quantB, entry.qualB, entry.roeB, entry.gradeB);
   });
 
   const officialScores = {};
@@ -313,8 +329,9 @@ function buildGr1Context(gr1Matchups = [], gr1BoutScores = {}, manualScoreOverri
       officialScores[id] = val;
       if (!bestBreakdown[id] || bestBreakdown[id].total !== val) {
         const hop = val >= 20 ? 20 : val >= 10 ? 10 : 0;
-        const grap = Math.max(0, Math.min(80, val - hop));
-        bestBreakdown[id] = { total: val, grap, hop: Math.max(0, val - grap) };
+        const grap = Math.max(0, Math.min(80, Math.round((val - hop) * 10) / 10));
+        const remHop = Math.max(0, Math.round((val - grap) * 10) / 10);
+        bestBreakdown[id] = { total: val, grap, hop: remHop, quant: remHop, qual: grap, roeAdj: 0, grade: null };
       }
     }
   });
@@ -325,7 +342,7 @@ function buildGr1Context(gr1Matchups = [], gr1BoutScores = {}, manualScoreOverri
 
   return {
     officialScores,
-    bestBreakdown, // { [athleteId]: { total, grap, hop } }
+    bestBreakdown, // { [athleteId]: { total, grap, hop, quant, qual, roeAdj, grade } }
     allBoutScoresByAthlete: scoresByAthlete,
     priorPairs,
     priorDoubleFighterIds,
@@ -337,35 +354,44 @@ function buildGr1Context(gr1Matchups = [], gr1BoutScores = {}, manualScoreOverri
  */
 function buildGr2ScoreMap(gr2Matchups = [], gr2BoutScores = {}) {
   const allScoresByAthlete = {};
-  const bestBreakdown = {}; // athleteId -> { total, grap, outcomes, courage, appTech }
+  const bestBreakdown = {}; // athleteId -> { total, grap, outcomes, courage, appTech, quant, qual, roeAdj, grade }
   const appearanceCount = {};
 
-  const recordFighter = (id, totalRaw, grapRaw, courageRaw, appTechRaw, outcomesRaw) => {
+  const recordFighter = (id, totalRaw, grapRaw, courageRaw, appTechRaw, outcomesRaw, quantRaw, qualRaw, roeRaw, gradeRaw) => {
+    const hasQual = qualRaw !== undefined && qualRaw !== null && String(qualRaw).trim() !== '' && Number.isFinite(Number(qualRaw));
+    const hasQuant = quantRaw !== undefined && quantRaw !== null && String(quantRaw).trim() !== '' && Number.isFinite(Number(quantRaw));
+    const hasRoe = roeRaw !== undefined && roeRaw !== null && String(roeRaw).trim() !== '' && Number.isFinite(Number(roeRaw));
     const hasGrap = grapRaw !== undefined && grapRaw !== null && String(grapRaw).trim() !== '' && Number.isFinite(Number(grapRaw));
     const hasCour = courageRaw !== undefined && courageRaw !== null && String(courageRaw).trim() !== '' && Number.isFinite(Number(courageRaw));
     const hasApp = appTechRaw !== undefined && appTechRaw !== null && String(appTechRaw).trim() !== '' && Number.isFinite(Number(appTechRaw));
     const hasOut = outcomesRaw !== undefined && outcomesRaw !== null && String(outcomesRaw).trim() !== '' && Number.isFinite(Number(outcomesRaw));
 
+    const quantVal = hasQuant ? Math.max(0, Math.min(20, Number(quantRaw))) : null;
+    const qualVal = hasQual ? Math.max(0, Math.min(80, Number(qualRaw))) : null;
+    const roeVal = hasRoe ? Math.max(-100, Math.min(0, Number(roeRaw))) : 0;
+
     let outcomes = hasOut
       ? Math.max(-20, Math.min(20, Number(outcomesRaw)))
       : (hasCour || hasApp)
       ? Math.max(-20, Math.min(20, Number(courageRaw || 0) + Number(appTechRaw || 0)))
+      : quantVal !== null
+      ? Math.max(-20, Math.min(20, quantVal + roeVal))
       : null;
-    let grap = hasGrap ? Math.max(0, Math.min(80, Number(grapRaw))) : null;
+    let grap = hasGrap ? Math.max(0, Math.min(80, Number(grapRaw))) : (qualVal !== null ? qualVal : null);
 
     let total = normalizeScore(totalRaw);
     if (total === null && (grap !== null || outcomes !== null)) {
-      total = Math.max(0, Math.min(100, Math.round((grap || 0) + (outcomes || 0))));
+      total = Math.max(0, Math.min(100, Math.round(((grap || 0) + (outcomes || 0)) * 10) / 10));
     }
     if (total === null) return;
 
     if (outcomes === null && grap === null) {
       outcomes = total >= 20 ? 20 : total;
-      grap = Math.max(0, Math.min(80, total - outcomes));
+      grap = Math.max(0, Math.min(80, Math.round((total - outcomes) * 10) / 10));
     } else if (outcomes === null) {
-      outcomes = Math.max(-20, Math.min(20, total - grap));
+      outcomes = Math.max(-20, Math.min(20, Math.round((total - grap) * 10) / 10));
     } else if (grap === null) {
-      grap = Math.max(0, Math.min(80, total - outcomes));
+      grap = Math.max(0, Math.min(80, Math.round((total - outcomes) * 10) / 10));
     }
 
     if (!allScoresByAthlete[id]) allScoresByAthlete[id] = [];
@@ -378,6 +404,10 @@ function buildGr2ScoreMap(gr2Matchups = [], gr2BoutScores = {}) {
         outcomes,
         courage: hasCour ? Number(courageRaw) : null,
         appTech: hasApp ? Number(appTechRaw) : null,
+        quant: quantVal !== null ? quantVal : Math.max(0, outcomes),
+        qual: qualVal !== null ? qualVal : grap,
+        roeAdj: roeVal,
+        grade: gradeRaw ? String(gradeRaw) : null,
       };
     }
   };
@@ -386,8 +416,8 @@ function buildGr2ScoreMap(gr2Matchups = [], gr2BoutScores = {}) {
     appearanceCount[m.fighterA.id] = (appearanceCount[m.fighterA.id] || 0) + 1;
     appearanceCount[m.fighterB.id] = (appearanceCount[m.fighterB.id] || 0) + 1;
     const entry = gr2BoutScores[m.id] || gr2BoutScores[String(idx)] || {};
-    recordFighter(m.fighterA.id, entry.scoreA, entry.grapA, entry.courageA, entry.appTechA, entry.outcomesA);
-    recordFighter(m.fighterB.id, entry.scoreB, entry.grapB, entry.courageB, entry.appTechB, entry.outcomesB);
+    recordFighter(m.fighterA.id, entry.scoreA, entry.grapA, entry.courageA, entry.appTechA, entry.outcomesA, entry.quantA, entry.qualA, entry.roeA, entry.gradeA);
+    recordFighter(m.fighterB.id, entry.scoreB, entry.grapB, entry.courageB, entry.appTechB, entry.outcomesB, entry.quantB, entry.qualB, entry.roeB, entry.gradeB);
   });
 
   const officialScores = {};
