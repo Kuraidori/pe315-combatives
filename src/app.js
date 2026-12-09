@@ -1,7 +1,7 @@
 /**
- * Combatives PE Matchmaker UI Controller v6
- * Multi-User Auth + Year (2026-2050) / Go / Section Persistence + Course Director / Area Coordinator Admin Analytics
- * Depends on matchmaker.js, xlsxExporter.js, and adminAnalytics.js loaded prior in index.html.
+ * Combatives PE Matchmaker UI Controller v11
+ * Multi-User Auth + Year (2026-2050) / Go / Section Persistence + 8-Lesson Attendance + 80/20 Rubric + Admin Analytics
+ * Depends on security.js, attendance.js, matchmaker.js, xlsxExporter.js, pdfExporter.js, gradingRubric.js, and adminAnalytics.js.
  */
 
 const SAMPLE_ROSTER = [
@@ -64,6 +64,7 @@ const state = {
     inspectingExternal: false,
   },
   roster: [],
+  attendance: {},
   gr1: createRoundState('GR 1'),
   gr2: createRoundState('GR 2'),
   gr1BoutScores: {},
@@ -136,10 +137,9 @@ async function loadOrCreateDb() {
     try {
       const resp = await fetch('/api/db', { cache: 'no-store' });
       if (resp.ok) {
-        const parsed = await resp.json();
-        if (parsed && Array.isArray(parsed.users) && parsed.sections && typeof parsed.sections === 'object') {
-          db = parsed;
-          if (!db.userPrefs) db.userPrefs = {};
+        const parsed = stripDangerousKeys(await resp.json());
+        if (validateDatabasePayload(parsed).valid) {
+          db = migrateDatabaseSchema(parsed);
           try { localStorage.setItem(DB_STORAGE_KEY, JSON.stringify(db)); } catch (_) {}
           return;
         }
@@ -149,16 +149,15 @@ async function loadOrCreateDb() {
   try {
     const raw = localStorage.getItem(DB_STORAGE_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed && Array.isArray(parsed.users) && parsed.sections && typeof parsed.sections === 'object') {
-        db = parsed;
-        if (!db.userPrefs) db.userPrefs = {};
+      const parsed = safeJsonParse(raw, null);
+      if (validateDatabasePayload(parsed).valid) {
+        db = migrateDatabaseSchema(parsed);
         if (IS_OMARCHY_NATIVE) persistDb();
         return;
       }
     }
   } catch (_) {}
-  db = createSeededDatabase(MATCHMAKER_FNS, new Date());
+  db = migrateDatabaseSchema(createSeededDatabase(MATCHMAKER_FNS, new Date()));
   persistDb();
 }
 
@@ -188,7 +187,7 @@ function connectOmarchyThemeStream() {
     try {
       const es = new EventSource('/api/theme/stream');
       es.onmessage = (ev) => {
-        try { applyOmarchyThemePayload(JSON.parse(ev.data)); } catch (_) {}
+        try { applyOmarchyThemePayload(safeJsonParse(ev.data, null)); } catch (_) {}
       };
     } catch (_) {}
   }
@@ -205,6 +204,7 @@ function saveState() {
   const shouldSaveSection = state.roster.length > 0 || Boolean(db.sections[key]);
   if (shouldSaveSection) {
     db.sections[key] = {
+      schemaVersion: APP_SCHEMA_VERSION,
       key,
       ownerUserId: ownerId,
       ownerDisplayName: state.sheetInstructor || ownerName,
@@ -216,6 +216,7 @@ function saveState() {
       sectionSelect: state.context.sectionSelect,
       sectionCustom: state.context.sectionCustom,
       roster: state.roster,
+      attendance: normalizeAttendanceMap(state.attendance),
       gr1Matchups: state.gr1.matchups,
       gr1Byes: state.gr1.byes,
       gr1Date: state.gr1.sheetDate,
@@ -270,31 +271,34 @@ function loadContextSection(sectionRecord = null) {
   state.dragSource = null;
 
   if (rec) {
-    state.roster = Array.isArray(rec.roster) ? JSON.parse(JSON.stringify(rec.roster)) : [];
-    state.gr1.matchups = Array.isArray(rec.gr1Matchups) ? JSON.parse(JSON.stringify(rec.gr1Matchups)) : [];
-    state.gr1.byes = Array.isArray(rec.gr1Byes) ? JSON.parse(JSON.stringify(rec.gr1Byes)) : [];
-    state.gr1.sheetDate = rec.gr1Date || state.gr1.sheetDate;
-    state.gr1BoutScores = rec.gr1BoutScores ? JSON.parse(JSON.stringify(rec.gr1BoutScores)) : {};
-    state.gr2.matchups = Array.isArray(rec.gr2Matchups) ? JSON.parse(JSON.stringify(rec.gr2Matchups)) : [];
-    state.gr2.byes = Array.isArray(rec.gr2Byes) ? JSON.parse(JSON.stringify(rec.gr2Byes)) : [];
-    state.gr2.sheetDate = rec.gr2Date || state.gr2.sheetDate;
-    state.gr2BoutScores = rec.gr2BoutScores ? JSON.parse(JSON.stringify(rec.gr2BoutScores)) : {};
-    state.finalGradeOverrides = rec.finalGradeOverrides ? JSON.parse(JSON.stringify(rec.finalGradeOverrides)) : {};
-    state.fgCourseTitle = rec.fgCourseTitle || `AY ${yr}-${yr + 1} PE 315 Grade Calculations`;
-    state.fgGoSection = rec.fgGoSection || `GO ${goVal} / Sec ${secVal}`;
-    state.profile = rec.profile && NORM_PROFILES[rec.profile] ? rec.profile : 'balanced';
-    state.oddMode = rec.oddMode === 'bye' ? 'bye' : 'double';
-    state.sheetCourse = rec.sheetCourse || 'PE 315';
-    state.sheetInstructor = rec.ownerDisplayName || ownerName;
+    const cleanRec = migrateSectionRecord(rec);
+    state.roster = Array.isArray(cleanRec.roster) ? JSON.parse(JSON.stringify(cleanRec.roster)) : [];
+    state.attendance = normalizeAttendanceMap(cleanRec.attendance);
+    state.gr1.matchups = Array.isArray(cleanRec.gr1Matchups) ? JSON.parse(JSON.stringify(cleanRec.gr1Matchups)) : [];
+    state.gr1.byes = Array.isArray(cleanRec.gr1Byes) ? JSON.parse(JSON.stringify(cleanRec.gr1Byes)) : [];
+    state.gr1.sheetDate = cleanRec.gr1Date || state.gr1.sheetDate;
+    state.gr1BoutScores = cleanRec.gr1BoutScores ? JSON.parse(JSON.stringify(cleanRec.gr1BoutScores)) : {};
+    state.gr2.matchups = Array.isArray(cleanRec.gr2Matchups) ? JSON.parse(JSON.stringify(cleanRec.gr2Matchups)) : [];
+    state.gr2.byes = Array.isArray(cleanRec.gr2Byes) ? JSON.parse(JSON.stringify(cleanRec.gr2Byes)) : [];
+    state.gr2.sheetDate = cleanRec.gr2Date || state.gr2.sheetDate;
+    state.gr2BoutScores = cleanRec.gr2BoutScores ? JSON.parse(JSON.stringify(cleanRec.gr2BoutScores)) : {};
+    state.finalGradeOverrides = cleanRec.finalGradeOverrides ? JSON.parse(JSON.stringify(cleanRec.finalGradeOverrides)) : {};
+    state.fgCourseTitle = cleanRec.fgCourseTitle || `AY ${yr}-${yr + 1} PE 315 Grade Calculations`;
+    state.fgGoSection = cleanRec.fgGoSection || `GO ${goVal} / Sec ${secVal}`;
+    state.profile = cleanRec.profile && NORM_PROFILES[cleanRec.profile] ? cleanRec.profile : 'balanced';
+    state.oddMode = cleanRec.oddMode === 'bye' ? 'bye' : 'double';
+    state.sheetCourse = cleanRec.sheetCourse || 'PE 315';
+    state.sheetInstructor = cleanRec.ownerDisplayName || ownerName;
     state.sheetSection = secVal;
-    state.sheetShowAbility = Boolean(rec.sheetShowAbility);
-    state.sheetIncludeAdHoc = rec.sheetIncludeAdHoc !== false;
-    state.sheetIncludeScores = Boolean(rec.sheetIncludeScores);
-    state.sheetBlankPages = rec.sheetBlankPages !== undefined ? Number(rec.sheetBlankPages) : 2;
+    state.sheetShowAbility = Boolean(cleanRec.sheetShowAbility);
+    state.sheetIncludeAdHoc = cleanRec.sheetIncludeAdHoc !== false;
+    state.sheetIncludeScores = Boolean(cleanRec.sheetIncludeScores);
+    state.sheetBlankPages = cleanRec.sheetBlankPages !== undefined ? Number(cleanRec.sheetBlankPages) : 2;
     if (state.gr1.matchups.length > 0) refreshRoundAudit('gr1');
     if (state.gr2.matchups.length > 0) refreshRoundAudit('gr2');
   } else {
     state.roster = [];
+    state.attendance = {};
     state.gr1BoutScores = {};
     state.gr2BoutScores = {};
     state.finalGradeOverrides = {};
@@ -312,7 +316,7 @@ function loadContextSection(sectionRecord = null) {
   updateHeaderCounts();
 }
 
-function escHtml(str) { return String(str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
+function escHtml(str) { return escapeHtml(str); }
 function formatSexLabel(sex) { return sex === 'M' ? 'Male' : 'Female'; }
 function formatDivisionLabel(sex) { return sex === 'M' ? "Men's Division" : "Women's Division"; }
 function formatWeight(wt) { const n = Number(wt); return Number.isInteger(n) ? `${n} lbs` : `${n.toFixed(1)} lbs`; }
@@ -496,16 +500,59 @@ function updateAthleteAbility(studentId, newAbilityVal, isPostGr1 = false) {
   return true;
 }
 
+function getFilteredRosterStudents() {
+  const q = state.searchQuery.trim().toLowerCase();
+  const filtered = state.roster.filter(
+    (s) => (state.rosterSexFilter === 'ALL' || s.sex === state.rosterSexFilter) && (!q || s.name.toLowerCase().includes(q))
+  );
+  filtered.sort((a, b) => (a.sex === b.sex ? a.weight - b.weight : a.sex === 'M' ? -1 : 1));
+  return filtered;
+}
+
+function formatAttendanceBtnInner(status) {
+  const meta = getAttendanceMeta(status);
+  if (!meta.value) return '<span class="opacity-35 text-[11px] font-normal">—</span>';
+  if (meta.line2) {
+    return `<span>${escHtml(meta.line1)}</span><span class="text-[9.5px] opacity-90">${escHtml(meta.line2)}</span>`;
+  }
+  return `<span>${escHtml(meta.line1)}</span>`;
+}
+
+function updateAttendanceSummaryUI(filteredStudents = null) {
+  const list = filteredStudents || getFilteredRosterStudents();
+  const ids = list.map((s) => s.id);
+  for (let i = 0; i < ATTENDANCE_LESSON_COUNT; i += 1) {
+    const colBtn = document.querySelector(`[data-att-fill-lesson="${i}"]`);
+    if (colBtn) {
+      const colSum = computeLessonColumnSummary(state.attendance, ids, i);
+      colBtn.textContent = `${colSum.present}/${colSum.total}`;
+      colBtn.title = `Lesson ${i + 1}: ${colSum.present} Present, ${colSum.excusedMedical} Medical, ${colSum.excusedSca} SCA, ${colSum.unexcused} Unexcused (${colSum.blank} blank). Click to mark blank cells Present.`;
+    }
+  }
+  const pillsEl = document.getElementById('attendance-summary-pills');
+  if (!pillsEl) return;
+  const secSum = computeSectionAttendanceSummary(state.attendance, ids);
+  if (secSum.marked === 0) {
+    pillsEl.innerHTML = `<span class="text-[var(--muted-foreground)]">No attendance marked yet</span>`;
+    return;
+  }
+  pillsEl.innerHTML = [
+    `<span class="px-1.5 py-0.5 rounded att-cell-present font-semibold">P: ${secSum.present}</span>`,
+    `<span class="px-1.5 py-0.5 rounded att-cell-medical font-semibold">Med: ${secSum.excusedMedical}</span>`,
+    `<span class="px-1.5 py-0.5 rounded att-cell-sca font-semibold">SCA: ${secSum.excusedSca}</span>`,
+    `<span class="px-1.5 py-0.5 rounded att-cell-unexcused font-semibold">Unexc: ${secSum.unexcused}</span>`,
+  ].join('');
+}
+
 function renderRoster() {
   updateHeaderCounts();
   const ctx = getGr1Context(), tbody = document.getElementById('roster-tbody'), empty = document.getElementById('roster-empty');
-  const q = state.searchQuery.trim().toLowerCase();
   const { flaggedById } = findCrossSectionCandidates(state.roster, state.gr1.matchups, state.profile);
-  const filtered = state.roster.filter((s) => (state.rosterSexFilter === 'ALL' || s.sex === state.rosterSexFilter) && (!q || s.name.toLowerCase().includes(q)));
-  filtered.sort((a, b) => (a.sex === b.sex ? a.weight - b.weight : a.sex === 'M' ? -1 : 1));
+  const filtered = getFilteredRosterStudents();
+  updateAttendanceSummaryUI(filtered);
   if (state.roster.length === 0) { tbody.innerHTML = ''; empty.classList.remove('hidden'); return; }
   empty.classList.add('hidden');
-  if (filtered.length === 0) { tbody.innerHTML = `<tr><td colspan="7" class="py-6 text-center text-xs text-[var(--muted-foreground)]">No students match the current filter.</td></tr>`; return; }
+  if (filtered.length === 0) { tbody.innerHTML = `<tr><td colspan="15" class="py-6 text-center text-xs text-[var(--muted-foreground)]">No students match the current filter.</td></tr>`; return; }
 
   tbody.innerHTML = filtered.map((s) => {
     const isActive = s.active !== false, gr1Score = ctx.officialScores[s.id];
@@ -520,15 +567,22 @@ function renderRoster() {
     const preAbNote = s.preGr1Ability !== undefined && Number(s.preGr1Ability) !== Number(s.ability)
       ? `<span class="ml-1 text-[10px] font-mono text-[var(--muted-foreground)]" title="Adjusted after GR 1">(was ${Number(s.preGr1Ability).toFixed(1)})</span>`
       : '';
+    const attRow = getStudentAttendanceRow(state.attendance, s.id, ATTENDANCE_LESSON_COUNT);
+    const attCellsHtml = attRow.map((val, lessonIdx) => {
+      const meta = getAttendanceMeta(val);
+      const labelTitle = `${s.name} — Lesson ${lessonIdx + 1}: ${meta.accessibleLabel} (tap to cycle)`;
+      return `<td class="py-1.5 px-1 text-center"><button type="button" data-att-student="${escHtml(s.id)}" data-att-lesson="${lessonIdx}" data-att-value="${escHtml(meta.value)}" class="att-cell-btn ${meta.cssClass}" title="${escHtml(labelTitle)}" aria-label="${escHtml(labelTitle)}">${formatAttendanceBtnInner(meta.value)}</button></td>`;
+    }).join('');
     return `
       <tr class="${isActive ? '' : 'opacity-50'} hover:bg-[var(--background)]/60 transition">
-        <td class="py-2.5 px-3"><input type="checkbox" data-toggle-id="${escHtml(s.id)}" ${isActive ? 'checked' : ''} class="accent-[var(--primary)] w-4 h-4 cursor-pointer" /></td>
-        <td class="py-2.5 px-3 font-medium text-[var(--foreground)]"><div>${escHtml(s.name)}${guestBadge}</div>${csBadge}</td>
-        <td class="py-2.5 px-3"><span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)]">${s.sex === 'M' ? 'Male (M)' : 'Female (F)'}</span></td>
-        <td class="py-2.5 px-3 font-mono tabular-nums text-[var(--foreground)]">${formatWeight(s.weight)}</td>
-        <td class="py-2.5 px-3 whitespace-nowrap"><select data-ability-id="${escHtml(s.id)}" class="px-2 py-1 rounded text-xs font-mono tabular-nums bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)] cursor-pointer">${abilityOptions}</select>${preAbNote}</td>
-        <td class="py-2.5 px-3 font-mono tabular-nums text-xs">${gr1Score !== undefined ? `<strong>${gr1Score}</strong> (${getLetterGrade(gr1Score)})` : '<span class="text-[var(--muted-foreground)]">—</span>'}</td>
-        <td class="py-2.5 px-3 text-right whitespace-nowrap space-x-2"><button type="button" data-edit-id="${escHtml(s.id)}" class="text-xs text-[var(--link)] hover:underline cursor-pointer">Edit</button><button type="button" data-delete-id="${escHtml(s.id)}" class="text-xs text-[var(--error)] hover:underline cursor-pointer">Remove</button></td>
+        <td class="py-2 px-2.5 text-center"><input type="checkbox" data-toggle-id="${escHtml(s.id)}" ${isActive ? 'checked' : ''} class="accent-[var(--primary)] w-4 h-4 cursor-pointer" /></td>
+        <td class="py-2 px-3 font-medium text-[var(--foreground)] att-sticky-col"><div>${escHtml(s.name)}${guestBadge}</div>${csBadge}</td>
+        <td class="py-2 px-2 whitespace-nowrap"><span class="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-semibold bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)]">${s.sex === 'M' ? 'M' : 'F'}</span></td>
+        <td class="py-2 px-2 font-mono tabular-nums text-xs text-[var(--foreground)] whitespace-nowrap">${formatWeightShort(s.weight)}</td>
+        <td class="py-2 px-2 whitespace-nowrap"><select data-ability-id="${escHtml(s.id)}" class="px-1.5 py-1 rounded text-xs font-mono tabular-nums bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)] cursor-pointer">${abilityOptions}</select>${preAbNote}</td>
+        ${attCellsHtml}
+        <td class="py-2 px-2 font-mono tabular-nums text-xs whitespace-nowrap">${gr1Score !== undefined ? `<strong>${gr1Score}</strong> (${getLetterGrade(gr1Score)})` : '<span class="text-[var(--muted-foreground)]">—</span>'}</td>
+        <td class="py-2 px-2.5 text-right whitespace-nowrap space-x-2"><button type="button" data-edit-id="${escHtml(s.id)}" class="text-xs text-[var(--link)] hover:underline cursor-pointer">Edit</button><button type="button" data-delete-id="${escHtml(s.id)}" class="text-xs text-[var(--error)] hover:underline cursor-pointer">Remove</button></td>
       </tr>`;
   }).join('');
 }
@@ -1786,8 +1840,8 @@ function exportRoundScoresCsv(roundKey) {
     const qualVal = bd && bd.qual !== undefined && bd.qual !== null ? bd.qual : '';
     const roeVal = bd && bd.roeAdj !== undefined && bd.roeAdj !== null ? bd.roeAdj : (offScore !== undefined ? 0 : '');
     const gradeVal = (bd && bd.grade) ? bd.grade : (offScore !== undefined ? getAcademicLetterGrade(offScore) : '');
-    const notesStr = (notesByAthlete[s.id] || []).join(' | ').replace(/"/g, '""');
-    return `"${s.name.replace(/"/g, '""')}",${s.sex},${s.weight},${Number(s.ability).toFixed(1)},"${allList.join('; ')}",${quantVal},${qualVal},${roeVal},${offScore ?? ''},${gradeVal},"${notesStr}"`;
+    const notesStr = (notesByAthlete[s.id] || []).join(' | ');
+    return formatCsvRow([s.name, s.sex, s.weight, Number(s.ability).toFixed(1), allList.join('; '), quantVal, qualVal, roeVal, offScore ?? '', gradeVal, notesStr]);
   });
   downloadCsv(`pe315-${roundKey}-scores-8020.csv`, [header, ...rows].join('\n'));
 }
@@ -1805,7 +1859,7 @@ function handleRosterImportText(rawText) {
   if (res.students.length > 0) {
     const replace = document.getElementById('import-replace').checked;
     state.roster = replace ? res.students : [...state.roster, ...res.students];
-    if (replace) { state.gr1 = createRoundState('GR 1'); state.gr2 = createRoundState('GR 2'); state.gr1BoutScores = {}; state.gr2BoutScores = {}; state.finalGradeOverrides = {}; }
+    if (replace) { state.attendance = {}; state.gr1 = createRoundState('GR 1'); state.gr2 = createRoundState('GR 2'); state.gr1BoutScores = {}; state.gr2BoutScores = {}; state.finalGradeOverrides = {}; }
     lines.push(`<div class="font-semibold text-[var(--success)]">Imported ${res.students.length} student(s).</div>`);
   }
   res.warnings.forEach((w) => lines.push(`<div class="text-[var(--warning)]">Note: ${escHtml(w)}</div>`));
@@ -1831,6 +1885,7 @@ function wireEvents() {
   document.getElementById('toast-close').addEventListener('click', () => document.getElementById('toast-banner').classList.add('hidden'));
   document.getElementById('btn-load-sample').addEventListener('click', () => {
     state.roster = SAMPLE_ROSTER.map((s, idx) => ({ id: `sample_${idx + 1}`, ...s, active: true }));
+    state.attendance = {};
     state.gr1BoutScores = {}; state.gr2BoutScores = {}; state.finalGradeOverrides = {};
     state.gr1.preferredDoubleMenId = null; state.gr1.preferredDoubleWomenId = null; state.gr2 = createRoundState('GR 2');
     saveState(); renderRoster(); rebuildRound('gr1', true); showToast(`Loaded sample class (${state.roster.length} students) & built GR 1 matchups.`);
@@ -1868,21 +1923,65 @@ function wireEvents() {
   });
   document.getElementById('btn-import-paste').addEventListener('click', () => handleRosterImportText(document.getElementById('paste-roster').value));
   document.getElementById('btn-download-template').addEventListener('click', () => downloadCsv('combatives-roster-template.csv', 'Name,Weight,Sex,Ability\nJordan Alvarez,165,M,3.0\nElena Diaz,128,F,3.5\nChris Taylor,182,M,\nMaya Patel,115,F,2.0'));
+  document.getElementById('btn-export-attendance-csv')?.addEventListener('click', () => {
+    if (state.roster.length === 0) return showToast('Roster is empty.');
+    const csv = buildAttendanceCsv(state.roster, state.attendance, ATTENDANCE_LESSON_COUNT, sanitizeCsvCell);
+    downloadCsv(`pe315-attendance-${state.context.year}-${activeGoValue()}-${activeSectionValue()}.csv`, csv);
+    showToast('Exported 8-lesson attendance CSV.');
+  });
   document.getElementById('btn-export-csv').addEventListener('click', () => {
     if (state.roster.length === 0) return showToast('Roster is empty.');
     const ctx = getGr1Context();
-    downloadCsv('combatives-roster.csv', ['Name,Weight,Sex,Ability,GR1_Score', ...state.roster.map((s) => `"${s.name.replace(/"/g, '""')}",${s.weight},${s.sex},${s.ability.toFixed(1)},${ctx.officialScores[s.id] ?? ''}`)].join('\n'));
+    downloadCsv('combatives-roster.csv', ['Name,Weight,Sex,Ability,GR1_Score', ...state.roster.map((s) => formatCsvRow([s.name, s.weight, s.sex, s.ability.toFixed(1), ctx.officialScores[s.id] ?? '']))].join('\n'));
   });
-  document.getElementById('btn-clear-roster').addEventListener('click', () => { state.roster = []; state.gr1 = createRoundState('GR 1'); state.gr2 = createRoundState('GR 2'); state.gr1BoutScores = {}; state.gr2BoutScores = {}; state.finalGradeOverrides = {}; resetStudentForm(); saveState(); renderRoster(); showToast('Cleared.'); });
+  document.getElementById('btn-clear-roster').addEventListener('click', () => { state.roster = []; state.attendance = {}; state.gr1 = createRoundState('GR 1'); state.gr2 = createRoundState('GR 2'); state.gr1BoutScores = {}; state.gr2BoutScores = {}; state.finalGradeOverrides = {}; resetStudentForm(); saveState(); renderRoster(); showToast('Cleared.'); });
   document.getElementById('roster-search').addEventListener('input', (e) => { state.searchQuery = e.target.value; renderRoster(); });
   document.getElementById('roster-filter-sex').addEventListener('change', (e) => { state.rosterSexFilter = e.target.value; renderRoster(); });
+  document.getElementById('roster-thead')?.addEventListener('click', (e) => {
+    const fillBtn = e.target.closest('[data-att-fill-lesson]');
+    if (!fillBtn) return;
+    const lessonIdx = Number(fillBtn.dataset.attFillLesson);
+    const visible = getFilteredRosterStudents();
+    if (visible.length === 0) return;
+    const changed = markLessonBlanksPresent(state.attendance, visible.map((s) => s.id), lessonIdx, ATTENDANCE_LESSON_COUNT);
+    if (changed > 0) {
+      saveState();
+      renderRoster();
+      showToast(`Marked ${changed} blank cell(s) Present for Lesson ${lessonIdx + 1}.`);
+    } else {
+      showToast(`All visible students already have attendance marked for Lesson ${lessonIdx + 1}.`);
+    }
+  });
   document.getElementById('roster-tbody').addEventListener('change', (e) => {
     if (e.target.dataset.toggleId) { const s = state.roster.find((x) => x.id === e.target.dataset.toggleId); if (s) { s.active = e.target.checked; saveState(); renderRoster(); } }
     else if (e.target.dataset.abilityId) { updateAthleteAbility(e.target.dataset.abilityId, e.target.value, false); renderRoster(); }
   });
   document.getElementById('roster-tbody').addEventListener('click', (e) => {
+    const attBtn = e.target.closest('[data-att-student][data-att-lesson]');
+    if (attBtn) {
+      const studentId = attBtn.dataset.attStudent;
+      const lessonIdx = Number(attBtn.dataset.attLesson);
+      const nextStatus = cycleStudentLessonAttendance(state.attendance, studentId, lessonIdx, ATTENDANCE_LESSON_COUNT);
+      const meta = getAttendanceMeta(nextStatus);
+      const student = state.roster.find((x) => x.id === studentId);
+      const labelTitle = `${student ? student.name : 'Student'} — Lesson ${lessonIdx + 1}: ${meta.accessibleLabel} (tap to cycle)`;
+      attBtn.className = `att-cell-btn ${meta.cssClass}`;
+      attBtn.dataset.attValue = meta.value;
+      attBtn.title = labelTitle;
+      attBtn.setAttribute('aria-label', labelTitle);
+      attBtn.innerHTML = formatAttendanceBtnInner(meta.value);
+      updateAttendanceSummaryUI();
+      saveState();
+      return;
+    }
     if (e.target.dataset.editId) startEditStudent(e.target.dataset.editId);
-    else if (e.target.dataset.deleteId) { state.roster = state.roster.filter((x) => x.id !== e.target.dataset.deleteId); saveState(); renderRoster(); }
+    else if (e.target.dataset.deleteId) {
+      const delId = e.target.dataset.deleteId;
+      state.roster = state.roster.filter((x) => x.id !== delId);
+      delete state.attendance[delId];
+      saveState();
+      renderRoster();
+    }
   });
 
   document.getElementById('select-norm').addEventListener('change', (e) => { state.profile = e.target.value; rebuildRound(currentRoundKey(), false); });
@@ -2594,7 +2693,7 @@ function wireEvents() {
     if (rows.length === 0) return showToast('Roster is empty.');
     downloadCsv(`PE_315_Final_Grades_${new Date().toISOString().slice(0, 10)}.csv`, [
       '#,Name,Sex,Weight,Quiz_Pts,Quiz_10%,GR1_Quant20,GR1_Qual80,GR1_Total,GR1_40%,GR2_Quant20,GR2_Qual80,GR2_Total,GR2_50%,Final_Grade,Letter',
-      ...rows.map((r, i) => [i + 1, `"${r.name.replace(/"/g, '""')}"`, r.sex, r.weight, r.quizPts ?? '', r.quizGrade ?? '', r.gr1Hop ?? '', r.gr1Grap ?? '', r.gr1Total ?? '', r.gr1Grade40 ?? '', r.gr2Outcomes ?? '', r.gr2Grap ?? '', r.gr2Total ?? '', r.gr2Grade50 ?? '', r.finalRounded ?? '', r.finalLetter === '—' ? '' : r.finalLetter].join(',')),
+      ...rows.map((r, i) => formatCsvRow([i + 1, r.name, r.sex, r.weight, r.quizPts ?? '', r.quizGrade ?? '', r.gr1Hop ?? '', r.gr1Grap ?? '', r.gr1Total ?? '', r.gr1Grade40 ?? '', r.gr2Outcomes ?? '', r.gr2Grap ?? '', r.gr2Total ?? '', r.gr2Grade50 ?? '', r.finalRounded ?? '', r.finalLetter === '—' ? '' : r.finalLetter])),
     ].join('\n'));
   });
   document.getElementById('btn-download-grades-xlsx').addEventListener('click', downloadFinalGradesXlsx);
@@ -2818,16 +2917,15 @@ function wireEvents() {
     const reader = new FileReader();
     reader.onload = () => {
       try {
-        const parsed = JSON.parse(String(reader.result || ''));
-        if (!parsed || !Array.isArray(parsed.users) || !parsed.sections) throw new Error('Invalid PE 315 backup file.');
-        db = parsed;
-        if (!db.userPrefs) db.userPrefs = {};
-        if (!Array.isArray(db.auditLog)) db.auditLog = [];
+        const parsed = safeJsonParse(String(reader.result || ''), null);
+        const check = validateDatabasePayload(parsed);
+        if (!check.valid) throw new Error(check.error || 'Invalid PE 315 backup file.');
+        db = migrateDatabaseSchema(parsed);
         persistDb();
         renderAdminPanel();
         renderSavedSectionsDropdown();
         updateHeaderCounts();
-        showToast(`Imported backup (${Object.keys(db.sections).length} sections across ${db.users.length} accounts).`);
+        showToast(`Imported & verified backup (${Object.keys(db.sections).length} sections across ${db.users.length} accounts).`);
       } catch (err) { showToast(`Import failed: ${err.message}`); }
       e.target.value = '';
     };
@@ -3277,12 +3375,12 @@ function exportAdminQueryCsv() {
   if (!lastAdminResult || lastAdminResult.matchedBouts.length === 0) return showToast('No matching bouts to export.');
   const lines = [
     'Date,Year,Go,Section,Instructor,Round,Sex,Blue_Fighter,Blue_Wt,Blue_Score,Gray_Fighter,Gray_Wt,Gray_Score,Wt_Diff_Lbs,Wt_Diff_Pct,Ability_Diff,Abs_Score_Diff,Heavier_Score_Adv',
-    ...lastAdminResult.matchedBouts.map((b) => [
-      b.date, b.year, `"${b.go}"`, `"${b.section}"`, `"${b.instructor.replace(/"/g, '""')}"`, b.round, b.sex,
-      `"${b.fighterAName.replace(/"/g, '""')}"`, b.fighterAWeight, b.scoreA ?? '',
-      `"${b.fighterBName.replace(/"/g, '""')}"`, b.fighterBWeight, b.scoreB ?? '',
+    ...lastAdminResult.matchedBouts.map((b) => formatCsvRow([
+      b.date, b.year, b.go, b.section, b.instructor, b.round, b.sex,
+      b.fighterAName, b.fighterAWeight, b.scoreA ?? '',
+      b.fighterBName, b.fighterBWeight, b.scoreB ?? '',
       b.weightDiffLbs, b.weightDiffPct, b.abilityDiff, b.absScoreDiff ?? '', b.heavierScoreAdvantage ?? '',
-    ].join(',')),
+    ])),
   ];
   downloadCsv(`PE_315_Admin_Query_${new Date().toISOString().slice(0, 10)}.csv`, lines.join('\n'));
   showToast(`Exported ${lastAdminResult.matchedBouts.length} matching bout(s) to CSV.`);
@@ -3305,7 +3403,7 @@ function downloadDatabaseBackup() {
 
   let restored = null;
   try {
-    const sess = JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY) || 'null');
+    const sess = safeJsonParse(localStorage.getItem(SESSION_STORAGE_KEY) || '', null);
     restored = isSessionValid(db, sess);
   } catch (_) {}
 

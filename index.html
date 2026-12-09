@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PE 315 Combatives — Matchmaker, Scoresheets &amp; Gradebook</title>
   <meta name="description" content="PE 315 Combatives command workspace for GR 1 & GR 2 matchmaking, official landscape PDF scoresheets, 10-40-50 Excel gradebooks, and Admin analytics." />
+  <meta name="referrer" content="no-referrer" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' blob: data:; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.gstatic.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self';" />
   <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
   <style>
     :root {
@@ -395,6 +397,95 @@
       transform: scale(1.15);
       box-shadow: 0 0 0 1.5px var(--background);
     }
+
+    /* 8-Lesson Horizontal Attendance Tracker (Tab 1 Roster) */
+    .att-sticky-col {
+      position: sticky;
+      left: 0;
+      z-index: 6;
+      background: var(--card);
+      box-shadow: 2px 0 0 0 color-mix(in srgb, var(--border) 65%, transparent);
+    }
+    thead .att-sticky-col {
+      z-index: 8;
+      background: var(--background);
+    }
+    .att-cell-btn {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      min-width: 68px;
+      height: 36px;
+      padding: 2px 4px;
+      border-radius: 6px;
+      font-size: 10.5px;
+      font-weight: 700;
+      line-height: 1.12;
+      text-align: center;
+      cursor: pointer;
+      touch-action: manipulation;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-tap-highlight-color: transparent;
+      transition: transform 0.08s ease, background-color 0.12s ease, border-color 0.12s ease;
+    }
+    .att-cell-btn:active {
+      transform: scale(0.96);
+    }
+    .att-cell-blank {
+      border: 1px dashed color-mix(in srgb, var(--border) 95%, transparent);
+      background: transparent;
+      color: var(--muted-foreground);
+    }
+    .att-cell-blank:hover {
+      background: color-mix(in srgb, var(--secondary) 70%, transparent);
+      border-color: var(--primary);
+    }
+    .att-cell-present {
+      border: 1px solid color-mix(in srgb, var(--success) 50%, var(--border));
+      background: color-mix(in srgb, var(--success) 15%, var(--card));
+      color: var(--success);
+    }
+    .att-cell-medical {
+      border: 1px solid color-mix(in srgb, var(--link) 50%, var(--border));
+      background: color-mix(in srgb, var(--link) 14%, var(--card));
+      color: var(--link);
+    }
+    .att-cell-sca {
+      border: 1px solid color-mix(in srgb, #7c3aed 50%, var(--border));
+      background: color-mix(in srgb, #7c3aed 14%, var(--card));
+      color: #6d28d9;
+    }
+    html[style*="color-scheme: dark"] .att-cell-sca {
+      color: #c4b5fd;
+    }
+    .att-cell-unexcused {
+      border: 1px solid color-mix(in srgb, var(--error) 52%, var(--border));
+      background: color-mix(in srgb, var(--error) 14%, var(--card));
+      color: var(--error);
+    }
+    .att-lesson-fill-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      margin-top: 2px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 9.5px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--muted-foreground);
+      cursor: pointer;
+      transition: border-color 0.12s ease, color 0.12s ease, background-color 0.12s ease;
+    }
+    .att-lesson-fill-btn:hover {
+      border-color: var(--success);
+      color: var(--success);
+      background: color-mix(in srgb, var(--success) 10%, var(--card));
+    }
     .pe315-8020-key {
       width: 68px;
       flex-shrink: 0;
@@ -608,7 +699,7 @@
           <div>
             <div class="nav-phase-label">Setup</div>
             <button data-tab="roster" role="tab" class="tab-btn">
-              <span class="flex items-center gap-2 min-w-0"><span class="tab-step-num">1</span><span class="truncate">Class Roster</span></span>
+              <span class="flex items-center gap-2 min-w-0"><span class="tab-step-num">1</span><span class="truncate">Roster &amp; Attendance</span></span>
               <span id="tab-count-roster" class="px-1.5 py-0.5 rounded text-[11px] font-mono tabular-nums">0</span>
             </button>
           </div>
@@ -726,18 +817,18 @@
       </header>
 
       <!-- Main Workspace Body -->
-      <main class="flex-1 max-w-6xl w-full mx-auto px-3 sm:px-6 py-5 space-y-4">
+      <main class="flex-1 max-w-[1440px] w-full mx-auto px-3 sm:px-6 py-5 space-y-4">
         <div id="toast-banner" class="hidden ui-surface px-4 py-2.5 text-xs flex items-center justify-between gap-3 border-l-4 border-l-[var(--primary)]">
           <span id="toast-text" class="font-medium text-[var(--foreground)]"></span>
           <button id="toast-close" type="button" class="text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer font-semibold shrink-0">Dismiss</button>
         </div>
 
-        <!-- ================= TAB 1: ROSTER ================= -->
+        <!-- ================= TAB 1: ROSTER & ATTENDANCE ================= -->
         <section id="panel-roster" class="space-y-4">
           <div class="flex flex-wrap items-end justify-between gap-3">
             <div>
-              <h2 class="text-lg font-bold tracking-tight text-[var(--foreground)]">1. Class Roster</h2>
-              <p class="text-xs text-[var(--muted-foreground)]">Add cadets individually or paste/upload CSV. Students without an appropriate in-section match are flagged automatically.</p>
+              <h2 class="text-lg font-bold tracking-tight text-[var(--foreground)]">1. Class Roster &amp; Attendance</h2>
+              <p class="text-xs text-[var(--muted-foreground)]">Manage cadets and take attendance across <strong>Lessons 1–8</strong>. Tap any lesson cell to cycle: <strong>Present</strong> &rarr; <strong>Excused - Medical</strong> &rarr; <strong>Excused - SCA</strong> &rarr; <strong>Unexcused</strong> &rarr; <strong>Blank</strong>.</p>
             </div>
             <div class="inline-flex items-center gap-1 p-1 rounded-lg bg-[var(--card)] border border-[var(--border)] text-xs">
               <button id="btn-intake-mode-add" type="button" class="px-2.5 py-1 rounded-md font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer">Add Student</button>
@@ -788,9 +879,52 @@
           <div class="ui-surface overflow-hidden">
             <div class="p-3.5 border-b border-[var(--border)] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
               <div class="flex flex-wrap items-center gap-2"><input id="roster-search" type="search" placeholder="Filter by name..." class="px-3 py-1.5 rounded-lg text-xs bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)] w-48 sm:w-60" /><select id="roster-filter-sex" class="px-2.5 py-1.5 rounded-lg text-xs bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)]"><option value="ALL">All Divisions</option><option value="M">Men Only</option><option value="F">Women Only</option></select></div>
-              <div class="flex flex-wrap items-center gap-2"><button id="btn-export-csv" type="button" class="px-2.5 py-1.5 rounded-lg text-xs ui-btn-secondary cursor-pointer">Export CSV</button><button id="btn-clear-roster" type="button" class="px-2.5 py-1.5 rounded-lg text-xs text-[var(--error)] border border-[var(--border)] bg-[var(--background)] cursor-pointer hover:bg-red-50/40">Clear Roster</button></div>
+              <div class="flex flex-wrap items-center gap-2">
+                <button id="btn-export-attendance-csv" type="button" class="px-2.5 py-1.5 rounded-lg text-xs font-medium ui-btn-secondary cursor-pointer">Export Attendance CSV</button>
+                <button id="btn-export-csv" type="button" class="px-2.5 py-1.5 rounded-lg text-xs ui-btn-secondary cursor-pointer">Export Roster CSV</button>
+                <button id="btn-clear-roster" type="button" class="px-2.5 py-1.5 rounded-lg text-xs text-[var(--error)] border border-[var(--border)] bg-[var(--background)] cursor-pointer hover:bg-red-50/40">Clear Roster</button>
+              </div>
             </div>
-            <div class="overflow-x-auto"><table class="w-full text-left border-collapse text-xs sm:text-sm"><thead><tr class="border-b border-[var(--border)] text-[11px] uppercase tracking-wide text-[var(--muted-foreground)] bg-[var(--background)]/70"><th class="py-2.5 px-3 font-semibold w-14">Active</th><th class="py-2.5 px-3 font-semibold">Student</th><th class="py-2.5 px-3 font-semibold">Division</th><th class="py-2.5 px-3 font-semibold">Weight</th><th class="py-2.5 px-3 font-semibold">Ability (1–5)</th><th class="py-2.5 px-3 font-semibold">GR 1 Score</th><th class="py-2.5 px-3 font-semibold text-right">Actions</th></tr></thead><tbody id="roster-tbody" class="divide-y divide-[var(--border)]"></tbody></table></div>
+            <div class="px-3.5 py-2 border-b border-[var(--border)] bg-[var(--background)]/55 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div class="flex flex-wrap items-center gap-1.5 text-[var(--muted-foreground)]">
+                <span class="font-semibold text-[var(--foreground)]">Attendance Cycle:</span>
+                <span class="px-1.5 py-0.5 rounded font-semibold att-cell-present">Present</span>
+                <span>&rarr;</span>
+                <span class="px-1.5 py-0.5 rounded font-semibold att-cell-medical">Excused - Medical</span>
+                <span>&rarr;</span>
+                <span class="px-1.5 py-0.5 rounded font-semibold att-cell-sca">Excused - SCA</span>
+                <span>&rarr;</span>
+                <span class="px-1.5 py-0.5 rounded font-semibold att-cell-unexcused">Unexcused</span>
+                <span>&rarr;</span>
+                <span class="px-1.5 py-0.5 rounded att-cell-blank">Blank</span>
+                <span class="hidden md:inline text-[10.5px] opacity-80 ml-1">(Tap any <strong>L1–L8</strong> header badge to mark blanks Present)</span>
+              </div>
+              <div id="attendance-summary-pills" class="flex flex-wrap items-center gap-1.5 font-mono text-[10.5px] tabular-nums"></div>
+            </div>
+            <div class="overflow-x-auto">
+              <table class="w-full text-left border-collapse text-xs sm:text-sm">
+                <thead id="roster-thead">
+                  <tr class="border-b border-[var(--border)] text-[11px] uppercase tracking-wide text-[var(--muted-foreground)] bg-[var(--background)]/75">
+                    <th class="py-2.5 px-2.5 font-semibold w-10 text-center">Act</th>
+                    <th class="py-2.5 px-3 font-semibold att-sticky-col min-w-[155px]">Student</th>
+                    <th class="py-2.5 px-2 font-semibold">Div</th>
+                    <th class="py-2.5 px-2 font-semibold">Wt</th>
+                    <th class="py-2.5 px-2 font-semibold">Skill</th>
+                    <th class="py-2 px-1 font-semibold text-center min-w-[74px]" data-att-col="0"><div>L1</div><button type="button" data-att-fill-lesson="0" class="att-lesson-fill-btn" title="Mark blank cells Present for Lesson 1">0/0</button></th>
+                    <th class="py-2 px-1 font-semibold text-center min-w-[74px]" data-att-col="1"><div>L2</div><button type="button" data-att-fill-lesson="1" class="att-lesson-fill-btn" title="Mark blank cells Present for Lesson 2">0/0</button></th>
+                    <th class="py-2 px-1 font-semibold text-center min-w-[74px]" data-att-col="2"><div>L3</div><button type="button" data-att-fill-lesson="2" class="att-lesson-fill-btn" title="Mark blank cells Present for Lesson 3">0/0</button></th>
+                    <th class="py-2 px-1 font-semibold text-center min-w-[74px]" data-att-col="3"><div>L4</div><button type="button" data-att-fill-lesson="3" class="att-lesson-fill-btn" title="Mark blank cells Present for Lesson 4">0/0</button></th>
+                    <th class="py-2 px-1 font-semibold text-center min-w-[74px]" data-att-col="4"><div>L5</div><button type="button" data-att-fill-lesson="4" class="att-lesson-fill-btn" title="Mark blank cells Present for Lesson 5">0/0</button></th>
+                    <th class="py-2 px-1 font-semibold text-center min-w-[74px]" data-att-col="5"><div>L6</div><button type="button" data-att-fill-lesson="5" class="att-lesson-fill-btn" title="Mark blank cells Present for Lesson 6">0/0</button></th>
+                    <th class="py-2 px-1 font-semibold text-center min-w-[74px]" data-att-col="6"><div>L7</div><button type="button" data-att-fill-lesson="6" class="att-lesson-fill-btn" title="Mark blank cells Present for Lesson 7">0/0</button></th>
+                    <th class="py-2 px-1 font-semibold text-center min-w-[74px]" data-att-col="7"><div>L8</div><button type="button" data-att-fill-lesson="7" class="att-lesson-fill-btn" title="Mark blank cells Present for Lesson 8">0/0</button></th>
+                    <th class="py-2.5 px-2 font-semibold whitespace-nowrap">GR 1</th>
+                    <th class="py-2.5 px-2.5 font-semibold text-right whitespace-nowrap">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="roster-tbody" class="divide-y divide-[var(--border)]"></tbody>
+              </table>
+            </div>
             <div id="roster-empty" class="hidden py-12 px-4 text-center space-y-2"><p class="text-sm font-semibold text-[var(--foreground)]">No students in this section yet</p><p class="text-xs text-[var(--muted-foreground)]">Add cadets above, paste a CSV roster, or click <strong>Load Sample</strong> in the sidebar to test immediately.</p></div>
           </div>
         </section>
@@ -1134,11 +1268,13 @@
   </div>
 
   <div id="print-only-container" class="hidden"></div>
-  <script src="./src/matchmaker.js?v=20261204-15"></script>
-  <script src="./src/xlsxExporter.js?v=20261204-15"></script>
-  <script src="./src/pdfExporter.js?v=20261204-15"></script>
-  <script src="./src/gradingRubric.js?v=20261204-15"></script>
-  <script src="./src/adminAnalytics.js?v=20261204-15"></script>
-  <script src="./src/app.js?v=20261204-15"></script>
+  <script src="./src/security.js?v=20261208-16"></script>
+  <script src="./src/attendance.js?v=20261208-16"></script>
+  <script src="./src/matchmaker.js?v=20261208-16"></script>
+  <script src="./src/xlsxExporter.js?v=20261208-16"></script>
+  <script src="./src/pdfExporter.js?v=20261208-16"></script>
+  <script src="./src/gradingRubric.js?v=20261208-16"></script>
+  <script src="./src/adminAnalytics.js?v=20261208-16"></script>
+  <script src="./src/app.js?v=20261208-16"></script>
 </body>
 </html>

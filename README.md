@@ -2,15 +2,16 @@
 
 An end-to-end, zero-dependency platform for running **PE 315 Combatives** sections from initial roster intake through **Graded Round 1 (GR 1)**, **Graded Round 2 (GR 2)**, **10-40-50 Final Gradebook (.xlsx)** export, and **Course-Wide Admin Analytics & User Governance**.
 
-**Live Web App:** https://kuraidori.github.io/pe315-combatives/
+**Live Web App:** https://kuraidori.github.io/pe315-combatives/  
+**Security & Implementation Review Dossier:** [docs/SECURITY_AND_ARCHITECTURE.md](./docs/SECURITY_AND_ARCHITECTURE.md) · **Automated Audit Gate:** `./scripts/security-audit.sh`
 
 ---
 
 ## Why This Exists
 
-Running combatives bouts fairly and accurately involves juggling weight classes, skill ratings, sex separation, odd-numbered rosters, rematch avoidance between rounds, printable mat-side scoresheets, curved final grades, and cross-section oversight.
+Running combatives bouts fairly and accurately involves juggling attendance across 8 lessons, weight classes, skill ratings, sex separation, odd-numbered rosters, rematch avoidance between rounds, printable mat-side scoresheets, 80/20 (+/-) grading rubrics with finger/stylus notes, curved final grades, and cross-section oversight.
 
-This app replaces scattered spreadsheets with a single workflow that runs **100% locally in your browser** (or as a **native Omarchy Linux `x86_64` desktop app**) with zero third-party cloud dependencies, zero external API/LLM calls, and instant PDF & Excel exports.
+This app replaces scattered spreadsheets with a single workflow that runs **100% locally in your browser** (or as a **native Omarchy Linux `x86_64` desktop app**) with zero third-party cloud dependencies, zero external API/LLM calls, strict security hygiene (CSP, XSS output encoding, OWASP CSV formula neutralization, prototype-pollution-safe schema migrations), and instant PDF & Excel exports.
 
 ---
 
@@ -18,12 +19,12 @@ This app replaces scattered spreadsheets with a single workflow that runs **100%
 
 ```mermaid
 flowchart LR
-    A["1. Roster<br/>(Import / CSV / Weight / Sex / Ability)"] --> B["2. GR 1 Review<br/>(Auto-Pair, Swap & Approve)"]
+    A["1. Roster & Attendance<br/>(CSV / Weight / Sex / Skill + L1–L8 Roll)"] --> B["2. GR 1 Review<br/>(Auto-Pair, Swap & Approve)"]
     B --> C["3. GR 1 Sheets<br/>(Print or Download PDF)"]
-    C --> D["4. GR 1 Scores<br/>(Grappling + Heart of Patriot)"]
+    C --> D["4. GR 1 Scores<br/>(80/20 Rubric + Pen/Finger Notes)"]
     D --> E["5. GR 2 Review<br/>(No Rematches + Score-Aware)"]
     E --> F["6. GR 2 Sheets<br/>(Print or Download PDF)"]
-    F --> G["7. GR 2 Scores<br/>(Bout Score Entry)"]
+    F --> G["7. GR 2 Scores<br/>(80/20 Rubric + Pen/Finger Notes)"]
     G --> H["8. Final Grades<br/>(10-40-50 Curve + .xlsx)"]
     H -. "Course-Wide Rollup" .-> I["9. Admin Analytics<br/>(Queries + User Approvals)"]
 ```
