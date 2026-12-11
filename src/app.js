@@ -89,6 +89,9 @@ const state = {
   guestImportOpen: false,
   searchQuery: '',
   rosterSexFilter: 'ALL',
+  subPoolOpen: { gr1: true, gr2: true },
+  subPoolSelected: { gr1: null, gr2: null },
+  activeSubDrawer: null,
 };
 
 function currentRoundKey() { return state.activeTab.startsWith('gr2') ? 'gr2' : 'gr1'; }
@@ -322,6 +325,57 @@ function formatDivisionLabel(sex) { return sex === 'M' ? "Men's Division" : "Wom
 function formatWeight(wt) { const n = Number(wt); return Number.isInteger(n) ? `${n} lbs` : `${n.toFixed(1)} lbs`; }
 function formatWeightShort(wt) { const n = Number(wt); return Number.isInteger(n) ? `${n}` : `${n.toFixed(1)}`; }
 
+function getStudentFlag(studentId) {
+  const stu = state.roster.find((s) => s.id === studentId);
+  return normalizeStudentFlag(stu ? stu.flag : '');
+}
+
+function getFlagMeta(flag) {
+  const norm = normalizeStudentFlag(flag);
+  if (norm === 'red') return { value: 'red', label: 'Red Flag', cssClass: 'stu-flag-red', filled: true };
+  if (norm === 'yellow') return { value: 'yellow', label: 'Yellow Flag', cssClass: 'stu-flag-yellow', filled: true };
+  return { value: '', label: 'No Flag', cssClass: 'stu-flag-none', filled: false };
+}
+
+function renderStudentFlagSvg(filled) {
+  return filled
+    ? '<svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M3 1.5a.75.75 0 0 1 .75.75v.5h8.6a.65.65 0 0 1 .55 1l-1.55 2.45 1.55 2.45a.65.65 0 0 1-.55 1H3.75v4.6a.75.75 0 0 1-1.5 0v-12A.75.75 0 0 1 3 1.5Z"/></svg>'
+    : '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 14.25V2.25m0 .75h9.2l-1.6 2.8 1.6 2.8H3"/></svg>';
+}
+
+function renderStudentFlagButton(student, extraClass = '') {
+  if (!student || !student.id) return '';
+  const meta = getFlagMeta(getStudentFlag(student.id) || student.flag);
+  const title = `${student.name || 'Student'} — ${meta.label} (click to cycle: Red → Yellow → No Flag)`;
+  return `<button type="button" data-flag-student="${escHtml(student.id)}" data-flag-value="${escHtml(meta.value)}" class="stu-flag-btn ${meta.cssClass} ${extraClass}" title="${escHtml(title)}" aria-label="${escHtml(title)}">${renderStudentFlagSvg(meta.filled)}</button>`;
+}
+
+function cycleAndSyncStudentFlag(studentId) {
+  const stu = state.roster.find((s) => s.id === studentId);
+  if (!stu) return '';
+  const next = cycleStudentFlag(stu.flag);
+  stu.flag = next;
+  // Also keep flag synced inside matchup fighter snapshots
+  ['gr1', 'gr2'].forEach((rKey) => {
+    (state[rKey]?.matchups || []).forEach((m) => {
+      if (m.fighterA && m.fighterA.id === studentId) m.fighterA.flag = next;
+      if (m.fighterB && m.fighterB.id === studentId) m.fighterB.flag = next;
+    });
+  });
+  const meta = getFlagMeta(next);
+  const title = `${stu.name} — ${meta.label} (click to cycle: Red → Yellow → No Flag)`;
+  document.querySelectorAll(`[data-flag-student="${CSS.escape(studentId)}"]`).forEach((btn) => {
+    btn.classList.remove('stu-flag-none', 'stu-flag-red', 'stu-flag-yellow');
+    btn.classList.add(meta.cssClass);
+    btn.dataset.flagValue = meta.value;
+    btn.title = title;
+    btn.setAttribute('aria-label', title);
+    btn.innerHTML = renderStudentFlagSvg(meta.filled);
+  });
+  saveState();
+  return next;
+}
+
 function showToast(message) {
   const banner = document.getElementById('toast-banner');
   document.getElementById('toast-text').textContent = message;
@@ -526,7 +580,7 @@ function updateAttendanceSummaryUI(filteredStudents = null) {
     if (colBtn) {
       const colSum = computeLessonColumnSummary(state.attendance, ids, i);
       colBtn.textContent = `${colSum.present}/${colSum.total}`;
-      colBtn.title = `Lesson ${i + 1}: ${colSum.present} Present, ${colSum.excusedMedical} Medical, ${colSum.excusedSca} SCA, ${colSum.unexcused} Unexcused (${colSum.blank} blank). Click to mark blank cells Present.`;
+      colBtn.title = `Lesson ${i + 1}: ${colSum.present} Present, ${colSum.excusedMedical} Medical, ${colSum.bedRest} Bed Rest, ${colSum.excusedSca} SCA, ${colSum.unexcused} Unexcused (${colSum.blank} blank). Click to mark blank cells Present.`;
     }
   }
   const pillsEl = document.getElementById('attendance-summary-pills');
@@ -539,6 +593,7 @@ function updateAttendanceSummaryUI(filteredStudents = null) {
   pillsEl.innerHTML = [
     `<span class="px-1.5 py-0.5 rounded att-cell-present font-semibold">P: ${secSum.present}</span>`,
     `<span class="px-1.5 py-0.5 rounded att-cell-medical font-semibold">Med: ${secSum.excusedMedical}</span>`,
+    `<span class="px-1.5 py-0.5 rounded att-cell-bedrest font-semibold">BR: ${secSum.bedRest}</span>`,
     `<span class="px-1.5 py-0.5 rounded att-cell-sca font-semibold">SCA: ${secSum.excusedSca}</span>`,
     `<span class="px-1.5 py-0.5 rounded att-cell-unexcused font-semibold">Unexc: ${secSum.unexcused}</span>`,
   ].join('');
@@ -576,7 +631,7 @@ function renderRoster() {
     return `
       <tr class="${isActive ? '' : 'opacity-50'} hover:bg-[var(--background)]/60 transition">
         <td class="py-2 px-2.5 text-center"><input type="checkbox" data-toggle-id="${escHtml(s.id)}" ${isActive ? 'checked' : ''} class="accent-[var(--primary)] w-4 h-4 cursor-pointer" /></td>
-        <td class="py-2 px-3 font-medium text-[var(--foreground)] att-sticky-col"><div>${escHtml(s.name)}${guestBadge}</div>${csBadge}</td>
+        <td class="py-2 px-3 font-medium text-[var(--foreground)] att-sticky-col"><div class="flex items-center gap-1.5">${renderStudentFlagButton(s)}<span class="truncate">${escHtml(s.name)}</span>${guestBadge}</div>${csBadge}</td>
         <td class="py-2 px-2 whitespace-nowrap"><span class="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-semibold bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)]">${s.sex === 'M' ? 'M' : 'F'}</span></td>
         <td class="py-2 px-2 font-mono tabular-nums text-xs text-[var(--foreground)] whitespace-nowrap">${formatWeightShort(s.weight)}</td>
         <td class="py-2 px-2 whitespace-nowrap"><select data-ability-id="${escHtml(s.id)}" class="px-1.5 py-1 rounded text-xs font-mono tabular-nums bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)] cursor-pointer">${abilityOptions}</select>${preAbNote}</td>
@@ -1083,8 +1138,50 @@ function renderBout8020FighterCard(roundKey, matchup, fighter, opp, sideKey, opp
       </div>`;
   }
 
+  const isSubDrawerOpen = Boolean(
+    state.activeSubDrawer &&
+    state.activeSubDrawer.roundKey === roundKey &&
+    state.activeSubDrawer.boutId === matchup.id &&
+    state.activeSubDrawer.sideKey === sideKey
+  );
+  let subDrawerHtml = '';
+  if (isSubDrawerOpen && opp) {
+    const cands = findQuickSubCandidates(opp, getActiveRosterForRound(roundKey), state[roundKey].matchups, {
+      excludeIds: [fighter.id],
+      profile: state.profile,
+      gr2Context: roundKey === 'gr2' ? gr1Ctx : null,
+    }).slice(0, 6);
+    const candRows = cands.length > 0
+      ? cands.map((c) => {
+          const wtSign = c.weightDiffLbs > 0 ? `+${c.weightDiffLbs}` : `${c.weightDiffLbs}`;
+          const boutTag = c.bouts.length ? c.bouts.join(', ') : 'Unassigned';
+          return `
+            <div class="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--border)] text-xs">
+              <div class="flex items-center gap-1.5 min-w-0">
+                ${renderStudentFlagButton(c.fighter)}
+                <span class="font-semibold text-[var(--foreground)] truncate">${escHtml(c.fighter.name)}</span>
+                <span class="font-mono text-[11px] text-[var(--muted-foreground)] whitespace-nowrap">${formatWeightShort(c.fighter.weight)} lb (${wtSign}) &middot; Skill ${c.fighter.ability.toFixed(1)}</span>
+                ${c.samePod ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-[var(--secondary)] text-[var(--success)] border border-[var(--border)]">Same Pool</span>` : ''}
+                ${c.isRematch ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-[var(--secondary)] text-[var(--warning)] border border-[var(--border)]">GR1 Rematch</span>` : ''}
+                <span class="text-[10.5px] font-mono text-[var(--muted-foreground)]">${escHtml(boutTag)}</span>
+              </div>
+              <button type="button" data-sub-apply="1" data-sub-round="${roundKey}" data-sub-bout="${escHtml(matchup.id)}" data-sub-side="${sideKey}" data-sub-fighter="${escHtml(c.fighter.id)}" class="px-2.5 py-1 rounded-md text-[11px] font-semibold ui-btn-primary cursor-pointer shrink-0">Use Sub</button>
+            </div>`;
+        }).join('')
+      : `<div class="text-xs text-[var(--muted-foreground)] py-2">No other active ${formatSexLabel(opp.sex).toLowerCase()} fighters available in this section.</div>`;
+
+    subDrawerHtml = `
+      <div class="rounded-lg border border-[var(--warning)] bg-[var(--secondary)]/60 p-2.5 space-y-2">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="text-[11px] font-bold text-[var(--foreground)]">Replace No-Show (${escHtml(fighter.name)}) &mdash; Best Matches for ${escHtml(opp.name)} (${formatWeightShort(opp.weight)} lb · Skill ${Number(opp.ability).toFixed(1)})</div>
+          <button type="button" data-sub-close="1" class="text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] underline cursor-pointer">Close</button>
+        </div>
+        <div class="space-y-1.5">${candRows}</div>
+      </div>`;
+  }
+
   return `
-    <div class="rounded-xl border border-[var(--border)] bg-[var(--background)] p-3.5 space-y-3 ${isBlue ? 'corner-blue side-blue-card' : 'corner-gray side-gray-card'}">
+    <div id="bout-card-${roundKey}-${escHtml(matchup.id)}-${sideKey}" class="rounded-xl border border-[var(--border)] bg-[var(--background)] p-3.5 space-y-3 ${isBlue ? 'corner-blue side-blue-card' : 'corner-gray side-gray-card'}">
       <!-- Fighter Header + Live 80/20 Scoreboard -->
       <div class="flex flex-wrap items-start justify-between gap-2.5 pb-2.5 border-b border-[var(--border)]">
         <div class="min-w-0">
@@ -1093,8 +1190,12 @@ function renderBout8020FighterCard(roundKey, matchup, fighter, opp, sideKey, opp
             ${isDf ? `<span class="text-[10.5px] font-semibold px-1.5 py-0.5 rounded bg-[var(--secondary)] text-[var(--foreground)]">2&times; (${matchup.doubleSlot === 'first' ? '1st' : 'Last'})</span>` : ''}
             ${rosterStu.crossSectionGuest ? `<span class="text-[10.5px] font-semibold px-1.5 py-0.5 rounded bg-[var(--secondary)] border border-[var(--border)]">Guest${rosterStu.guestSection ? ` · ${escHtml(rosterStu.guestSection)}` : ''}</span>` : ''}
             ${gr1Off !== undefined ? `<span class="text-[10.5px] font-mono px-1.5 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)]">GR 1: ${gr1Off}</span>` : ''}
+            <button type="button" data-sub-open="1" data-sub-round="${roundKey}" data-sub-bout="${escHtml(matchup.id)}" data-sub-side="${sideKey}" class="px-2 py-0.5 rounded text-[10.5px] font-semibold border border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:border-[var(--primary)] cursor-pointer transition" title="Replace this fighter if they are a no-show using a like sex/weight/ability substitute">No-Show / Sub</button>
           </div>
-          <div class="text-sm sm:text-base font-bold text-[var(--foreground)] mt-1 truncate">${escHtml(fighter.name)}</div>
+          <div class="flex items-center gap-1.5 mt-1">
+            ${renderStudentFlagButton(rosterStu)}
+            <div class="text-sm sm:text-base font-bold text-[var(--foreground)] truncate">${escHtml(fighter.name)}</div>
+          </div>
           <div class="text-xs font-mono text-[var(--muted-foreground)]">${formatWeight(fighter.weight)} &middot; ${formatSexLabel(fighter.sex)} &middot; Skill ${Number(rosterStu.ability).toFixed(1)}</div>
           ${legacyScore !== null ? `<div class="text-[10.5px] text-[var(--warning)] mt-0.5">Legacy total (${legacyScore}) preserved — tap grid or select tiers to switch to 80/20 breakdown.</div>` : ''}
         </div>
@@ -1121,6 +1222,7 @@ function renderBout8020FighterCard(roundKey, matchup, fighter, opp, sideKey, opp
           </div>
         </div>
       </div>
+      ${subDrawerHtml}
 
       <!-- 1. QUANTITATIVE TAP GRID (MAX 20 PTS) -->
       <div class="space-y-2">
@@ -1277,6 +1379,156 @@ function hydrateNotesCanvases(container, roundKey) {
   });
 }
 
+function renderSubPoolPanel(roundKey) {
+  const panel = document.getElementById(roundKey === 'gr2' ? 'gr2-sub-pool-panel' : 'gr1-sub-pool-panel');
+  if (!panel) return;
+  const active = getActiveRosterForRound(roundKey);
+  if (active.length === 0) {
+    panel.classList.add('hidden');
+    panel.innerHTML = '';
+    return;
+  }
+  panel.classList.remove('hidden');
+
+  const isOpen = state.subPoolOpen[roundKey] !== false;
+  const selectedId = state.subPoolSelected[roundKey] || null;
+  const selectedStu = selectedId ? active.find((s) => s.id === selectedId) : null;
+  const divisions = buildAdHocSubstitutionGroups(state[roundKey].matchups, active, {});
+  const totalPods = divisions.reduce((sum, d) => sum + (d.pods || []).length, 0);
+
+  const selBanner = selectedStu
+    ? `<div class="rounded-lg border border-[var(--link)] bg-[var(--background)] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+         <span>Selected <strong>${escHtml(selectedStu.name)}</strong> (${formatWeightShort(selectedStu.weight)} lb &middot; ${formatSexLabel(selectedStu.sex)} &middot; Skill ${Number(selectedStu.ability).toFixed(1)}) &mdash; tap another <strong>${formatSexLabel(selectedStu.sex)}</strong> fighter in the pool to create a quick bout immediately.</span>
+         <button type="button" data-subpool-clear-sel="${roundKey}" class="px-2 py-0.5 rounded ui-btn-secondary text-[11px] font-semibold cursor-pointer">Cancel</button>
+       </div>`
+    : '';
+
+  const podsBody = isOpen
+    ? `<div class="space-y-3">
+         ${selBanner}
+         <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+           ${divisions.map((div) => `
+             <div class="space-y-2">
+               <div class="text-[11px] font-bold uppercase tracking-wide text-[var(--muted-foreground)]">${escHtml(div.title)} (${div.pods.length} pool${div.pods.length === 1 ? '' : 's'})</div>
+               <div class="space-y-2">
+                 ${div.pods.map((pod) => `
+                   <div class="rounded-lg border border-[var(--border)] bg-[var(--background)] p-2.5 space-y-2">
+                     <div class="flex flex-wrap items-center justify-between gap-1 text-[11px]">
+                       <span class="font-bold text-[var(--foreground)]">${escHtml(pod.podLabel)}</span>
+                       <span class="font-mono text-[10.5px] text-[var(--muted-foreground)]">${escHtml(pod.weightRange)} &middot; ${escHtml(pod.abilityRange)}</span>
+                     </div>
+                     <div class="flex flex-wrap gap-1.5">
+                       ${pod.fighters.map((f) => {
+                         const liveStu = state.roster.find((s) => s.id === f.id) || f;
+                         const isSel = selectedId === f.id;
+                         const isOppositeSex = Boolean(selectedStu && selectedStu.sex !== liveStu.sex);
+                         const boutTxt = f.boutRefs && f.boutRefs.length ? f.boutRefs.join(', ') : 'Open';
+                         return `
+                           <div class="sub-pool-chip ${isSel ? 'is-selected' : ''} ${isOppositeSex ? 'opacity-45' : ''}">
+                             ${renderStudentFlagButton(liveStu)}
+                             <button type="button" data-subpool-pick="1" data-subpool-round="${roundKey}" data-subpool-fighter="${escHtml(f.id)}" class="text-left cursor-pointer leading-tight" title="Tap two same-sex fighters to create a quick no-show bout">
+                               <div class="font-semibold text-[var(--foreground)]">${escHtml(liveStu.name)}</div>
+                               <div class="text-[10px] font-mono text-[var(--muted-foreground)]">${formatWeightShort(liveStu.weight)} lb &middot; ${Number(liveStu.ability).toFixed(1)} &middot; ${escHtml(boutTxt)}</div>
+                             </button>
+                           </div>`;
+                       }).join('')}
+                     </div>
+                   </div>`).join('')}
+               </div>
+             </div>`).join('')}
+         </div>
+       </div>`
+    : '';
+
+  panel.innerHTML = `
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div>
+        <div class="flex items-center gap-2">
+          <h3 class="text-xs sm:text-sm font-bold text-[var(--foreground)]">No-Show Quick Sub Pool (Like Sex, Weight &amp; Ability)</h3>
+          <span class="text-[10.5px] font-mono px-2 py-0.5 rounded bg-[var(--secondary)] text-[var(--muted-foreground)] border border-[var(--border)]">${totalPods} pod${totalPods === 1 ? '' : 's'}</span>
+        </div>
+        <p class="text-[11px] text-[var(--muted-foreground)]">Tap <strong>No-Show / Sub</strong> on any bout card to swap an absent fighter, or tap any <strong>two same-sex fighters</strong> below to add a quick ad-hoc bout. Click flags to mark <strong>Red / Yellow / None</strong>.</p>
+      </div>
+      <button type="button" data-subpool-toggle="${roundKey}" class="px-2.5 py-1 rounded-md text-xs font-medium ui-btn-secondary cursor-pointer">${isOpen ? 'Hide Pool ▴' : 'Show Pool ▾'}</button>
+    </div>
+    ${podsBody}`;
+}
+
+function replaceNoShowFighterInBout(roundKey, boutId, sideKey, subFighterId) {
+  const rnd = state[roundKey];
+  const matchup = rnd.matchups.find((m) => m.id === boutId);
+  const subStu = state.roster.find((s) => s.id === subFighterId);
+  if (!matchup || !subStu) return;
+  const oppSide = sideKey === 'A' ? 'B' : 'A';
+  const opp = matchup[`fighter${oppSide}`];
+  const prev = matchup[`fighter${sideKey}`];
+  if (!opp) return;
+  if (normalizeSex(opp.sex) !== normalizeSex(subStu.sex)) {
+    return showToast('Blocked: Men and women can never be matched across divisions.');
+  }
+  if (opp.id === subStu.id) {
+    return showToast('Blocked: A fighter cannot fight themselves.');
+  }
+
+  matchup[`fighter${sideKey}`] = { ...subStu };
+  matchup.approved = true;
+  matchup.modified = true;
+
+  // Reset only the replaced fighter's side score so the staying opponent's score is preserved
+  const scoreMap = getBoutScoresMap(roundKey);
+  if (scoreMap[matchup.id]) {
+    delete scoreMap[matchup.id][`rubric${sideKey}`];
+    delete scoreMap[matchup.id][`score${sideKey}`];
+  }
+
+  state.activeSubDrawer = null;
+  refreshRoundAudit(roundKey);
+  saveState();
+  if (roundKey === 'gr2') renderGr2ScoresPanel();
+  else renderScoresPanel();
+  showToast(`Replaced no-show ${prev ? prev.name : ''} with ${subStu.name} in ${rnd.label} Fight #${matchup.matchNumber}.`);
+}
+
+function createQuickAdHocBoutFromPool(roundKey, fighterAId, fighterBId) {
+  const stuA = state.roster.find((s) => s.id === fighterAId);
+  const stuB = state.roster.find((s) => s.id === fighterBId);
+  if (!stuA || !stuB || stuA.id === stuB.id) return;
+  if (normalizeSex(stuA.sex) !== normalizeSex(stuB.sex)) {
+    state.subPoolSelected[roundKey] = null;
+    renderSubPoolPanel(roundKey);
+    return showToast('Blocked: Men and women can never be matched across divisions.');
+  }
+
+  const rnd = state[roundKey];
+  const gr2Ctx = roundKey === 'gr2' ? getGr1Context() : null;
+  const newNum = rnd.matchups.length + 1;
+  const newId = `${roundKey}_adhoc_${Date.now()}_${stuA.id}_${stuB.id}`;
+  const evaluation = evaluateMatchup(stuA, stuB, state.profile, state.learning, gr2Ctx);
+  rnd.matchups.push({
+    matchNumber: newNum,
+    id: newId,
+    sex: stuA.sex,
+    fighterA: { ...stuA },
+    fighterB: { ...stuB },
+    approved: true,
+    modified: true,
+    adHocSub: true,
+    evaluation,
+  });
+
+  state.subPoolSelected[roundKey] = null;
+  refreshRoundAudit(roundKey);
+  saveState();
+  if (roundKey === 'gr2') renderGr2ScoresPanel();
+  else renderScoresPanel();
+  showToast(`Added quick no-show bout: ${rnd.label} Fight #${newNum} (${stuA.name} vs ${stuB.name}).`);
+
+  requestAnimationFrame(() => {
+    const newEl = document.getElementById(`bout-card-${roundKey}-${newId}-A`);
+    if (newEl) newEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  });
+}
+
 function renderOfficialGr1Table() {
   const ctx = getGr1Context(), active = getActiveRosterForRound('gr1');
   const officialTbody = document.getElementById('scores-official-tbody');
@@ -1288,18 +1540,21 @@ function renderOfficialGr1Table() {
     const preNote = s.preGr1Ability !== undefined && Number(s.preGr1Ability) !== Number(s.ability)
       ? `<span class="ml-1 text-[10px] font-mono text-[var(--link)]">(was ${Number(s.preGr1Ability).toFixed(1)})</span>`
       : '';
-    return `<tr><td class="py-2 px-3 font-medium text-[var(--foreground)]">${escHtml(s.name)} ${isDf ? '<span class="ml-1 text-[11px] px-1.5 py-0.5 rounded bg-[var(--secondary)]">2&times;</span>' : ''}${s.crossSectionGuest ? `<span class="ml-1 text-[10px] px-1.5 py-0.5 rounded bg-[var(--secondary)] border border-[var(--border)]">Guest${s.guestSection ? ` · ${escHtml(s.guestSection)}` : ''}</span>` : ''}</td><td class="py-2 px-3">${s.sex}</td><td class="py-2 px-3 font-mono">${formatWeight(s.weight)}</td><td class="py-2 px-3 whitespace-nowrap"><select data-post-gr1-ability="${escHtml(s.id)}" class="px-1.5 py-0.5 rounded text-xs font-mono bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)] cursor-pointer">${abilityOpts}</select>${preNote}</td><td class="py-2 px-3 font-mono text-[var(--muted-foreground)]">${allScores.length ? allScores.join(', ') : '—'}</td><td class="py-2 px-3 font-mono font-bold text-[var(--foreground)]">${offScore !== undefined ? offScore : '—'}</td><td class="py-2 px-3 font-mono font-bold">${getAcademicLetterGrade(offScore)}</td></tr>`;
+    return `<tr><td class="py-2 px-3 font-medium text-[var(--foreground)]"><div class="flex items-center gap-1.5">${renderStudentFlagButton(s)}<span>${escHtml(s.name)}</span>${isDf ? '<span class="ml-1 text-[11px] px-1.5 py-0.5 rounded bg-[var(--secondary)]">2&times;</span>' : ''}${s.crossSectionGuest ? `<span class="ml-1 text-[10px] px-1.5 py-0.5 rounded bg-[var(--secondary)] border border-[var(--border)]">Guest${s.guestSection ? ` · ${escHtml(s.guestSection)}` : ''}</span>` : ''}</div></td><td class="py-2 px-3">${s.sex}</td><td class="py-2 px-3 font-mono">${formatWeight(s.weight)}</td><td class="py-2 px-3 whitespace-nowrap"><select data-post-gr1-ability="${escHtml(s.id)}" class="px-1.5 py-0.5 rounded text-xs font-mono bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)] cursor-pointer">${abilityOpts}</select>${preNote}</td><td class="py-2 px-3 font-mono text-[var(--muted-foreground)]">${allScores.length ? allScores.join(', ') : '—'}</td><td class="py-2 px-3 font-mono font-bold text-[var(--foreground)]">${offScore !== undefined ? offScore : '—'}</td><td class="py-2 px-3 font-mono font-bold">${getAcademicLetterGrade(offScore)}</td></tr>`;
   }).join('');
 }
 
 function renderScoresPanel() {
   updateHeaderCounts();
   updateGr1ScoresSummaryOnly();
+  renderSubPoolPanel('gr1');
   const container = document.getElementById('scores-bouts-container'), officialPanel = document.getElementById('scores-official-panel');
+  const postActions = document.getElementById('gr1-post-score-actions');
 
   if (state.gr1.matchups.length === 0) {
-    container.innerHTML = `<div class="ui-surface py-10 text-center text-xs text-[var(--muted-foreground)]">Build GR 1 matchups first.</div>`;
+    container.innerHTML = `<div class="ui-surface py-10 text-center text-xs text-[var(--muted-foreground)]">Build GR 1 matchups first (or select two fighters from the Quick Sub Pool above).</div>`;
     officialPanel.classList.add('hidden');
+    if (postActions) postActions.classList.add('hidden');
     return;
   }
 
@@ -1311,6 +1566,7 @@ function renderScoresPanel() {
         <div class="flex items-center gap-2">
           <span class="text-xs font-bold font-mono px-2.5 py-0.5 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)]">GR 1 FIGHT #${m.matchNumber}</span>
           <span class="text-xs text-[var(--muted-foreground)]">${formatDivisionLabel(m.sex)}</span>
+          ${m.adHocSub ? `<span class="text-[10.5px] font-semibold px-2 py-0.5 rounded bg-[var(--secondary)] text-[var(--link)] border border-[var(--border)]">Quick Sub Bout</span>` : ''}
         </div>
         ${m.doubleFighterId ? `<span class="text-xs font-medium text-[var(--muted-foreground)]">${m.doubleSlot === 'first' ? 'First Bout' : 'Last Bout'} of double-fighter</span>` : ''}
       </div>
@@ -1326,6 +1582,7 @@ function renderScoresPanel() {
   }).join('');
 
   officialPanel.classList.remove('hidden');
+  if (postActions) postActions.classList.remove('hidden');
   renderOfficialGr1Table();
   requestAnimationFrame(() => hydrateNotesCanvases(container, 'gr1'));
 }
@@ -1522,11 +1779,12 @@ function getSheetAdHocContext(matchups, roundKey) {
   return { adHocGroups, crossSectionFlags };
 }
 
-function buildPe315PagesMarkup(matchups, roundKey) {
+function buildPe315PagesMarkup(matchups, roundKey, opts = {}) {
   const rnd = state[roundKey], isGr2 = roundKey === 'gr2', gr1Scores = isGr2 ? getGr1Context().officialScores : null;
   const course = escHtml(state.sheetCourse || 'PE 315'), grLabel = rnd.sheetGr || (isGr2 ? 'GR 2' : 'GR 1');
   const instructor = escHtml(state.sheetInstructor || ''), section = escHtml(state.sheetSection || ''), goVal = escHtml(rnd.sheetGo || ''), dateStr = escHtml(formatDisplayDate(rnd.sheetDate));
-  const boutScores = state.sheetIncludeScores ? getBoutScoresMap(roundKey) : null;
+  const includeScores = opts.forceIncludeScores !== undefined ? Boolean(opts.forceIncludeScores) : Boolean(state.sheetIncludeScores);
+  const boutScores = includeScores ? getBoutScoresMap(roundKey) : null;
 
   const buildSheetPage = (b1, b2, pageNum, isBlank = false) => {
     const sc1 = b1 && boutScores ? (boutScores[b1.id] || null) : null;
@@ -1545,15 +1803,17 @@ function buildPe315PagesMarkup(matchups, roundKey) {
   for (let i = 0; i < matchups.length; i += 2) {
     pages.push(buildSheetPage(matchups[i], matchups[i + 1] || null, pages.length + 1, false));
   }
-  const blankCount = Math.max(0, Number(state.sheetBlankPages) || 0);
+  const blankCount = opts.includeBlankPages === false ? 0 : Math.max(0, Number(state.sheetBlankPages) || 0);
   for (let b = 0; b < blankCount; b++) {
     pages.push(buildSheetPage(null, null, pages.length + 1, true));
   }
-  const { adHocGroups, crossSectionFlags } = getSheetAdHocContext(matchups, roundKey);
-  if (adHocGroups.length > 0) {
-    pages.push(...buildAdHocPodsPagesMarkup(adHocGroups, crossSectionFlags, {
-      course, grLabel, instructor, section, goVal, dateStr, startPageNum: pages.length + 1,
-    }));
+  if (opts.includeAdHoc !== false) {
+    const { adHocGroups, crossSectionFlags } = getSheetAdHocContext(matchups, roundKey);
+    if (adHocGroups.length > 0) {
+      pages.push(...buildAdHocPodsPagesMarkup(adHocGroups, crossSectionFlags, {
+        course, grLabel, instructor, section, goVal, dateStr, startPageNum: pages.length + 1,
+      }));
+    }
   }
   return pages.join('');
 }
@@ -1645,6 +1905,53 @@ function downloadSheetsPdf() {
   showToast(`Downloaded print-ready ${rnd.sheetGr} 80/20 landscape PDF (${totalPages} page${totalPages === 1 ? '' : 's'}, incl. ${blankPages} blank${adHocGroups.length > 0 ? ' + Ad-Hoc Pods' : ''}).`);
 }
 
+function exportScoredRoundPdf(roundKey) {
+  const rnd = state[roundKey], isGr2 = roundKey === 'gr2', list = rnd.matchups || [];
+  if (list.length === 0) return showToast(`Build ${rnd.label} matchups before exporting scored PDF.`);
+  const gr1Scores = isGr2 ? getGr1Context().officialScores : null;
+  const pdfBytes = buildPe315SheetsPdf(list, {
+    isGr2,
+    course: state.sheetCourse || 'PE 315',
+    grLabel: rnd.sheetGr || (isGr2 ? 'GR 2' : 'GR 1'),
+    instructor: state.sheetInstructor || '',
+    section: state.sheetSection || '',
+    goVal: rnd.sheetGo || '',
+    dateStr: formatDisplayDate(rnd.sheetDate),
+    gr1Scores,
+    showAbility: state.sheetShowAbility,
+    boutScores: getBoutScoresMap(roundKey),
+    includeFilledScores: true,
+    blankPages: 0,
+    adHocGroups: [],
+    crossSectionFlags: [],
+  });
+  const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const slug = (s) => String(s || '').trim().replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
+  const parts = [slug(state.sheetCourse || 'PE315'), slug(rnd.sheetGr || roundKey), slug(state.context?.year), slug(rnd.sheetGo ? `Go${rnd.sheetGo}` : ''), slug(state.sheetSection), 'SCORED'].filter(Boolean);
+  a.href = url;
+  a.download = `${parts.join('-')}-8020.pdf`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  const pages = Math.ceil(list.length / 2);
+  showToast(`Exported scored ${rnd.label} 80/20 PDF (${pages} page${pages === 1 ? '' : 's'}, ${list.length} bout${list.length === 1 ? '' : 's'} with scores & handwritten notes).`);
+}
+
+function printScoredRoundSheets(roundKey) {
+  const rnd = state[roundKey], list = rnd.matchups || [];
+  if (list.length === 0) return showToast(`Build ${rnd.label} matchups before printing scored sheets.`);
+  const markup = buildPe315PagesMarkup(list, roundKey, {
+    forceIncludeScores: true,
+    includeBlankPages: false,
+    includeAdHoc: false,
+  });
+  document.getElementById('print-only-container').innerHTML = markup;
+  window.print();
+}
+
 function updateGr2ScoresSummaryOnly() {
   const map2 = getGr2ScoreMap();
   const active = getActiveRosterForRound('gr2');
@@ -1665,11 +1972,14 @@ function updateGr2ScoresSummaryOnly() {
 function renderGr2ScoresPanel() {
   updateHeaderCounts();
   updateGr2ScoresSummaryOnly();
+  renderSubPoolPanel('gr2');
   const container = document.getElementById('scores2-bouts-container');
+  const postActions = document.getElementById('gr2-post-score-actions');
   const gr1Ctx = getGr1Context();
 
   if (state.gr2.matchups.length === 0) {
-    container.innerHTML = `<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl py-10 px-4 text-center space-y-3"><p class="text-sm font-medium text-[var(--foreground)]">No GR 2 matchups built yet.</p><p class="text-xs text-[var(--muted-foreground)] max-w-md mx-auto">Enter GR 1 scores and build your GR 2 matchups first, then return here to grade GR 2 bouts with the 80/20 (+/-) rubric.</p><div class="flex justify-center gap-2"><button type="button" id="btn-sc2-go-gr1-scores" class="px-3.5 py-2 rounded-md text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer">Go to GR 1 Scores</button><button type="button" id="btn-sc2-build-gr2" class="px-4 py-2 rounded-md text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer">Build GR 2 Matchups</button></div></div>`;
+    container.innerHTML = `<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl py-10 px-4 text-center space-y-3"><p class="text-sm font-medium text-[var(--foreground)]">No GR 2 matchups built yet.</p><p class="text-xs text-[var(--muted-foreground)] max-w-md mx-auto">Enter GR 1 scores and build your GR 2 matchups first (or select two fighters from the Quick Sub Pool above).</p><div class="flex justify-center gap-2"><button type="button" id="btn-sc2-go-gr1-scores" class="px-3.5 py-2 rounded-md text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer">Go to GR 1 Scores</button><button type="button" id="btn-sc2-build-gr2" class="px-4 py-2 rounded-md text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer">Build GR 2 Matchups</button></div></div>`;
+    if (postActions) postActions.classList.add('hidden');
     return;
   }
 
@@ -1681,6 +1991,7 @@ function renderGr2ScoresPanel() {
         <div class="flex items-center gap-2">
           <span class="text-xs font-bold font-mono px-2.5 py-0.5 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)]">GR 2 FIGHT #${m.matchNumber}</span>
           <span class="text-xs text-[var(--muted-foreground)]">${formatDivisionLabel(m.sex)}</span>
+          ${m.adHocSub ? `<span class="text-[10.5px] font-semibold px-2 py-0.5 rounded bg-[var(--secondary)] text-[var(--link)] border border-[var(--border)]">Quick Sub Bout</span>` : ''}
         </div>
         ${m.doubleFighterId ? `<span class="text-xs font-medium text-[var(--muted-foreground)]">${m.doubleSlot === 'first' ? 'First Bout' : 'Last Bout'} of double-fighter</span>` : ''}
       </div>
@@ -1694,6 +2005,7 @@ function renderGr2ScoresPanel() {
       </div>
     </div>`;
   }).join('');
+  if (postActions) postActions.classList.remove('hidden');
   requestAnimationFrame(() => hydrateNotesCanvases(container, 'gr2'));
 }
 
@@ -1932,7 +2244,7 @@ function wireEvents() {
   document.getElementById('btn-export-csv').addEventListener('click', () => {
     if (state.roster.length === 0) return showToast('Roster is empty.');
     const ctx = getGr1Context();
-    downloadCsv('combatives-roster.csv', ['Name,Weight,Sex,Ability,GR1_Score', ...state.roster.map((s) => formatCsvRow([s.name, s.weight, s.sex, s.ability.toFixed(1), ctx.officialScores[s.id] ?? '']))].join('\n'));
+    downloadCsv('combatives-roster.csv', ['Name,Weight,Sex,Ability,Flag,GR1_Score', ...state.roster.map((s) => formatCsvRow([s.name, s.weight, s.sex, s.ability.toFixed(1), normalizeStudentFlag(s.flag), ctx.officialScores[s.id] ?? '']))].join('\n'));
   });
   document.getElementById('btn-clear-roster').addEventListener('click', () => { state.roster = []; state.attendance = {}; state.gr1 = createRoundState('GR 1'); state.gr2 = createRoundState('GR 2'); state.gr1BoutScores = {}; state.gr2BoutScores = {}; state.finalGradeOverrides = {}; resetStudentForm(); saveState(); renderRoster(); showToast('Cleared.'); });
   document.getElementById('roster-search').addEventListener('input', (e) => { state.searchQuery = e.target.value; renderRoster(); });
@@ -2596,9 +2908,77 @@ function wireEvents() {
         rubric.notesStrokes = [];
         redrawNotesCanvas(document.getElementById(`${pfx}-canvas`), rubric.notesStrokes);
         saveState();
+        return;
+      }
+
+      const subOpenBtn = e.target.closest('[data-sub-open]');
+      if (subOpenBtn) {
+        const bId = subOpenBtn.dataset.subBout, sKey = subOpenBtn.dataset.subSide;
+        const alreadyOpen = state.activeSubDrawer && state.activeSubDrawer.roundKey === roundKey && state.activeSubDrawer.boutId === bId && state.activeSubDrawer.sideKey === sKey;
+        state.activeSubDrawer = alreadyOpen ? null : { roundKey, boutId: bId, sideKey: sKey };
+        if (roundKey === 'gr2') renderGr2ScoresPanel();
+        else renderScoresPanel();
+        return;
+      }
+
+      if (e.target.closest('[data-sub-close]')) {
+        state.activeSubDrawer = null;
+        if (roundKey === 'gr2') renderGr2ScoresPanel();
+        else renderScoresPanel();
+        return;
+      }
+
+      const subApplyBtn = e.target.closest('[data-sub-apply]');
+      if (subApplyBtn) {
+        replaceNoShowFighterInBout(subApplyBtn.dataset.subRound, subApplyBtn.dataset.subBout, subApplyBtn.dataset.subSide, subApplyBtn.dataset.subFighter);
       }
     });
   };
+
+  // Global clickable Red / Yellow / No Flag cycle (syncs across Page 1 Roster, GR 1/2 Scores & Sub Pool)
+  document.body.addEventListener('click', (e) => {
+    const flagBtn = e.target.closest('[data-flag-student]');
+    if (!flagBtn) return;
+    e.stopPropagation();
+    cycleAndSyncStudentFlag(flagBtn.dataset.flagStudent);
+  });
+
+  // No-Show Quick Sub Pool panel events (GR 1 & GR 2 Scores)
+  const wireSubPoolPanel = (panelId, roundKey) => {
+    const panel = document.getElementById(panelId);
+    if (!panel) return;
+    panel.addEventListener('click', (e) => {
+      if (e.target.closest('[data-flag-student]')) return;
+      const toggleBtn = e.target.closest('[data-subpool-toggle]');
+      if (toggleBtn) {
+        state.subPoolOpen[roundKey] = !(state.subPoolOpen[roundKey] !== false);
+        renderSubPoolPanel(roundKey);
+        return;
+      }
+      const clearBtn = e.target.closest('[data-subpool-clear-sel]');
+      if (clearBtn) {
+        state.subPoolSelected[roundKey] = null;
+        renderSubPoolPanel(roundKey);
+        return;
+      }
+      const pickBtn = e.target.closest('[data-subpool-pick]');
+      if (pickBtn) {
+        const fId = pickBtn.dataset.subpoolFighter;
+        const prevId = state.subPoolSelected[roundKey];
+        if (!prevId) {
+          state.subPoolSelected[roundKey] = fId;
+          renderSubPoolPanel(roundKey);
+        } else if (prevId === fId) {
+          state.subPoolSelected[roundKey] = null;
+          renderSubPoolPanel(roundKey);
+        } else {
+          createQuickAdHocBoutFromPool(roundKey, prevId, fId);
+        }
+      }
+    });
+  };
+  wireSubPoolPanel('gr1-sub-pool-panel', 'gr1');
+  wireSubPoolPanel('gr2-sub-pool-panel', 'gr2');
 
   window.addEventListener('resize', () => {
     if (state.activeTab === 'gr1-scores') hydrateNotesCanvases(document.getElementById('scores-bouts-container'), 'gr1');
@@ -2649,6 +3029,8 @@ function wireEvents() {
     populateSampleGr1Scores(); saveState(); renderScoresPanel(); showToast('Populated sample 80/20 GR 1 scores. Review post-GR 1 ability updates or build GR 2!');
   });
   document.getElementById('btn-export-scores-csv').addEventListener('click', () => exportRoundScoresCsv('gr1'));
+  document.getElementById('btn-export-gr1-scored-pdf')?.addEventListener('click', () => exportScoredRoundPdf('gr1'));
+  document.getElementById('btn-print-gr1-scored')?.addEventListener('click', () => printScoredRoundSheets('gr1'));
   document.getElementById('btn-build-gr2-from-scores').addEventListener('click', () => { rebuildRound('gr2', true); showToast(`Built ${state.gr2.matchups.length} GR 2 matchups using GR 1 scores, weight, updated ability & rematch avoidance.`); });
 
   // GR 2 Scores Events
@@ -2659,7 +3041,16 @@ function wireEvents() {
     populateSampleGr2Scores(); saveState(); renderGr2ScoresPanel(); showToast('Populated sample 80/20 GR 2 scores. Ready for Final Grades!');
   });
   document.getElementById('btn-export-gr2-scores-csv').addEventListener('click', () => exportRoundScoresCsv('gr2'));
+  document.getElementById('btn-export-gr2-scored-pdf')?.addEventListener('click', () => exportScoredRoundPdf('gr2'));
+  document.getElementById('btn-print-gr2-scored')?.addEventListener('click', () => printScoredRoundSheets('gr2'));
   document.getElementById('btn-go-final-grades').addEventListener('click', () => switchTab('final-grades'));
+
+  document.querySelectorAll('[data-export-scored-pdf]').forEach((btn) => {
+    btn.addEventListener('click', () => exportScoredRoundPdf(btn.dataset.exportScoredPdf));
+  });
+  document.querySelectorAll('[data-print-scored-sheets]').forEach((btn) => {
+    btn.addEventListener('click', () => printScoredRoundSheets(btn.dataset.printScoredSheets));
+  });
 
   // Final Grades Events
   document.getElementById('fg-course-title').addEventListener('input', (e) => { state.fgCourseTitle = e.target.value; saveState(); });

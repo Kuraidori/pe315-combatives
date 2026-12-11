@@ -453,6 +453,14 @@
       background: color-mix(in srgb, var(--link) 14%, var(--card));
       color: var(--link);
     }
+    .att-cell-bedrest {
+      border: 1px solid color-mix(in srgb, #d97706 52%, var(--border));
+      background: color-mix(in srgb, #f59e0b 16%, var(--card));
+      color: #b45309;
+    }
+    html[style*="color-scheme: dark"] .att-cell-bedrest {
+      color: #fbbf24;
+    }
     .att-cell-sca {
       border: 1px solid color-mix(in srgb, #7c3aed 50%, var(--border));
       background: color-mix(in srgb, #7c3aed 14%, var(--card));
@@ -485,6 +493,64 @@
       border-color: var(--success);
       color: var(--success);
       background: color-mix(in srgb, var(--success) 10%, var(--card));
+    }
+
+    /* Clickable Instructor Student Flags (None -> Red -> Yellow -> None) */
+    .stu-flag-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 26px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      cursor: pointer;
+      flex-shrink: 0;
+      touch-action: manipulation;
+      transition: transform 0.08s ease, background-color 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
+    }
+    .stu-flag-btn:active { transform: scale(0.93); }
+    .stu-flag-none {
+      color: var(--muted-foreground);
+      opacity: 0.48;
+      background: transparent;
+      border-color: color-mix(in srgb, var(--border) 65%, transparent);
+    }
+    .stu-flag-none:hover {
+      opacity: 1;
+      background: var(--secondary);
+      border-color: var(--border);
+    }
+    .stu-flag-red {
+      color: #dc2626;
+      background: color-mix(in srgb, #dc2626 16%, var(--card));
+      border-color: color-mix(in srgb, #dc2626 55%, var(--border));
+    }
+    .stu-flag-yellow {
+      color: #ca8a04;
+      background: color-mix(in srgb, #eab308 20%, var(--card));
+      border-color: color-mix(in srgb, #eab308 60%, var(--border));
+    }
+    html[style*="color-scheme: dark"] .stu-flag-yellow { color: #facc15; }
+    html[style*="color-scheme: dark"] .stu-flag-red { color: #f87171; }
+
+    /* No-Show Quick Sub Pool Chips (GR 1 & GR 2 Scores) */
+    .sub-pool-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 8px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      font-size: 11px;
+      transition: border-color 0.12s ease, background-color 0.12s ease, box-shadow 0.12s ease;
+    }
+    .sub-pool-chip:hover { border-color: var(--primary); }
+    .sub-pool-chip.is-selected {
+      border-color: var(--link);
+      background: color-mix(in srgb, var(--link) 12%, var(--card));
+      box-shadow: 0 0 0 1.5px var(--link);
     }
     .pe315-8020-key {
       width: 68px;
@@ -796,7 +862,7 @@
           <div class="flex flex-wrap items-end justify-between gap-3">
             <div>
               <h2 class="text-lg font-bold tracking-tight text-[var(--foreground)]">1. Class Roster &amp; Attendance</h2>
-              <p class="text-xs text-[var(--muted-foreground)]">Manage cadets and take attendance across <strong>Lessons 1–8</strong>. Tap any lesson cell to cycle: <strong>Present</strong> &rarr; <strong>Excused - Medical</strong> &rarr; <strong>Excused - SCA</strong> &rarr; <strong>Unexcused</strong> &rarr; <strong>Blank</strong>.</p>
+              <p class="text-xs text-[var(--muted-foreground)]">Manage cadets and take attendance across <strong>Lessons 1–8</strong>. Tap any lesson cell to cycle: <strong>Present</strong> &rarr; <strong>Excused - Medical</strong> &rarr; <strong>Bed Rest</strong> &rarr; <strong>Excused - SCA</strong> &rarr; <strong>Unexcused</strong> &rarr; <strong>Blank</strong>.</p>
             </div>
             <div class="inline-flex items-center gap-1 p-1 rounded-lg bg-[var(--card)] border border-[var(--border)] text-xs">
               <button id="btn-intake-mode-add" type="button" class="px-2.5 py-1 rounded-md font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer">Add Student</button>
@@ -860,12 +926,18 @@
                 <span>&rarr;</span>
                 <span class="px-1.5 py-0.5 rounded font-semibold att-cell-medical">Excused - Medical</span>
                 <span>&rarr;</span>
+                <span class="px-1.5 py-0.5 rounded font-semibold att-cell-bedrest">Bed Rest</span>
+                <span>&rarr;</span>
                 <span class="px-1.5 py-0.5 rounded font-semibold att-cell-sca">Excused - SCA</span>
                 <span>&rarr;</span>
                 <span class="px-1.5 py-0.5 rounded font-semibold att-cell-unexcused">Unexcused</span>
                 <span>&rarr;</span>
                 <span class="px-1.5 py-0.5 rounded att-cell-blank">Blank</span>
-                <span class="hidden md:inline text-[10.5px] opacity-80 ml-1">(Tap any <strong>L1–L8</strong> header badge to mark blanks Present)</span>
+                <span class="mx-1 text-[var(--border)]">|</span>
+                <span class="font-semibold text-[var(--foreground)]">Flags:</span>
+                <span class="px-1.5 py-0.5 rounded font-semibold stu-flag-red">Red</span>
+                <span class="px-1.5 py-0.5 rounded font-semibold stu-flag-yellow">Yellow</span>
+                <span class="text-[10.5px] opacity-80">(tap flag by name)</span>
               </div>
               <div id="attendance-summary-pills" class="flex flex-wrap items-center gap-1.5 font-mono text-[10.5px] tabular-nums"></div>
             </div>
@@ -975,7 +1047,14 @@
         <section id="panel-gr1-scores" class="hidden space-y-4">
           <div class="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
             <div><h2 class="text-lg font-bold tracking-tight text-[var(--foreground)]">4. GR 1 Scores (80/20 Rubric) &amp; Post-GR 1 Ability</h2><p class="text-xs text-[var(--muted-foreground)] mt-0.5">Tap Quantitative cells (<strong>1 tap = / [5 pts]</strong>, <strong>2 taps = + / // [10 pts]</strong>, max 20), pick <strong>5 Qualitative (+/-) tiers</strong> (max 80) for verbatim characteristics, and apply optional negative ROE deductions. Adjust ability before GR 2.</p></div>
-            <div class="flex flex-wrap items-center gap-2 shrink-0"><button id="btn-fill-sample-scores" type="button" class="px-3 py-1.5 rounded-lg text-xs font-medium ui-btn-secondary cursor-pointer">Fill Sample Scores</button><button id="btn-apply-suggested-abilities" type="button" class="px-3 py-1.5 rounded-lg text-xs font-medium ui-btn-secondary cursor-pointer">Apply Suggested Abilities</button><button id="btn-export-scores-csv" type="button" class="px-3 py-1.5 rounded-lg text-xs font-medium ui-btn-secondary cursor-pointer">Export CSV</button><button id="btn-build-gr2-from-scores" type="button" class="px-4 py-1.5 rounded-lg text-xs font-semibold ui-btn-primary cursor-pointer">Build GR 2 Matchups &rarr;</button></div>
+            <div class="flex flex-wrap items-center gap-2 shrink-0">
+              <button id="btn-fill-sample-scores" type="button" class="px-3 py-1.5 rounded-lg text-xs font-medium ui-btn-secondary cursor-pointer">Fill Sample Scores</button>
+              <button id="btn-apply-suggested-abilities" type="button" class="px-3 py-1.5 rounded-lg text-xs font-medium ui-btn-secondary cursor-pointer">Apply Suggested Abilities</button>
+              <button id="btn-export-scores-csv" type="button" class="px-3 py-1.5 rounded-lg text-xs font-medium ui-btn-secondary cursor-pointer">Export CSV</button>
+              <button id="btn-export-gr1-scored-pdf" type="button" class="px-3 py-1.5 rounded-lg text-xs font-semibold ui-btn-secondary cursor-pointer">Export Scored PDF</button>
+              <button id="btn-print-gr1-scored" type="button" class="px-3 py-1.5 rounded-lg text-xs font-semibold ui-btn-secondary cursor-pointer">Print Scored</button>
+              <button id="btn-build-gr2-from-scores" type="button" class="px-4 py-1.5 rounded-lg text-xs font-semibold ui-btn-primary cursor-pointer">Build GR 2 Matchups &rarr;</button>
+            </div>
           </div>
 
           <div id="scores-summary-bar" class="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -989,7 +1068,20 @@
             <div class="ui-surface p-3"><div class="text-[11px] font-medium uppercase tracking-wide text-[var(--muted-foreground)]">Double-Fighter Rule</div><div id="sc-sum-double" class="text-xs font-semibold text-[var(--foreground)] mt-1.5">Keeps highest score</div></div>
           </div>
 
+          <div id="gr1-sub-pool-panel" class="hidden ui-surface p-3.5 space-y-3"></div>
+
           <div id="scores-bouts-container" class="space-y-4"></div>
+
+          <div id="gr1-post-score-actions" class="hidden ui-surface p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+            <div>
+              <div class="text-xs font-bold text-[var(--foreground)]">Finished Digital GR 1 Scoring?</div>
+              <div class="text-[11.5px] text-[var(--muted-foreground)]">Export or print complete 80/20 landscape sheets pre-filled with all digital scores, comments, and handwritten notes.</div>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 shrink-0">
+              <button type="button" data-export-scored-pdf="gr1" class="px-3.5 py-2 rounded-lg text-xs font-semibold ui-btn-secondary cursor-pointer">Export Scored GR 1 PDF</button>
+              <button type="button" data-print-scored-sheets="gr1" class="px-3.5 py-2 rounded-lg text-xs font-semibold ui-btn-primary cursor-pointer">Print Scored GR 1 Sheets</button>
+            </div>
+          </div>
 
           <div id="scores-official-panel" class="hidden ui-surface overflow-hidden">
             <div class="px-4 py-3 border-b border-[var(--border)]"><h3 class="text-sm font-semibold text-[var(--foreground)]">Official GR 1 Scores &amp; Post-GR 1 Ability Ratings Used for GR 2</h3><p class="text-xs text-[var(--muted-foreground)]">Populates the <strong>GR 1 score</strong> box on GR 2 sheets and uses updated ability ratings to drive Round 2 matchmaking.</p></div>
@@ -1048,6 +1140,8 @@
             <div class="flex flex-wrap items-center gap-2 shrink-0">
               <button id="btn-fill-sample-gr2-scores" type="button" class="px-3 py-1.5 rounded-lg text-xs font-medium ui-btn-secondary cursor-pointer">Fill Sample GR 2 Scores</button>
               <button id="btn-export-gr2-scores-csv" type="button" class="px-3 py-1.5 rounded-lg text-xs font-medium ui-btn-secondary cursor-pointer">Export CSV</button>
+              <button id="btn-export-gr2-scored-pdf" type="button" class="px-3 py-1.5 rounded-lg text-xs font-semibold ui-btn-secondary cursor-pointer">Export Scored PDF</button>
+              <button id="btn-print-gr2-scored" type="button" class="px-3 py-1.5 rounded-lg text-xs font-semibold ui-btn-secondary cursor-pointer">Print Scored</button>
               <button id="btn-go-final-grades" type="button" class="px-4 py-1.5 rounded-lg text-xs font-semibold ui-btn-primary cursor-pointer">Calculate Final Grades (.xlsx) &rarr;</button>
             </div>
           </div>
@@ -1061,7 +1155,18 @@
             <div class="ui-surface p-3"><div class="text-[11px] font-medium uppercase tracking-wide text-[var(--muted-foreground)]">High / Low</div><div id="sc2-sum-range" class="text-lg font-bold font-mono tabular-nums mt-1">—</div></div>
             <div class="ui-surface p-3"><div class="text-[11px] font-medium uppercase tracking-wide text-[var(--muted-foreground)]">Double-Fighter Rule</div><div id="sc2-sum-double" class="text-xs font-semibold text-[var(--foreground)] mt-1.5">Keeps highest score</div></div>
           </div>
+          <div id="gr2-sub-pool-panel" class="hidden ui-surface p-3.5 space-y-3"></div>
           <div id="scores2-bouts-container" class="space-y-4"></div>
+          <div id="gr2-post-score-actions" class="hidden ui-surface p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+            <div>
+              <div class="text-xs font-bold text-[var(--foreground)]">Finished Digital GR 2 Scoring?</div>
+              <div class="text-[11.5px] text-[var(--muted-foreground)]">Export or print complete 80/20 landscape sheets pre-filled with all digital scores, comments, and handwritten notes.</div>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 shrink-0">
+              <button type="button" data-export-scored-pdf="gr2" class="px-3.5 py-2 rounded-lg text-xs font-semibold ui-btn-secondary cursor-pointer">Export Scored GR 2 PDF</button>
+              <button type="button" data-print-scored-sheets="gr2" class="px-3.5 py-2 rounded-lg text-xs font-semibold ui-btn-primary cursor-pointer">Print Scored GR 2 Sheets</button>
+            </div>
+          </div>
         </section>
 
         <!-- ================= TAB 8: FINAL GRADES (.xlsx) ================= -->
@@ -1236,13 +1341,13 @@
   </div>
 
   <div id="print-only-container" class="hidden"></div>
-  <script src="./src/security.js?v=20261208-16"></script>
-  <script src="./src/attendance.js?v=20261208-16"></script>
-  <script src="./src/matchmaker.js?v=20261208-16"></script>
-  <script src="./src/xlsxExporter.js?v=20261208-16"></script>
-  <script src="./src/pdfExporter.js?v=20261208-16"></script>
-  <script src="./src/gradingRubric.js?v=20261208-16"></script>
-  <script src="./src/adminAnalytics.js?v=20261208-16"></script>
-  <script src="./src/app.js?v=20261208-16"></script>
+  <script src="./src/security.js?v=20261211-19"></script>
+  <script src="./src/attendance.js?v=20261211-19"></script>
+  <script src="./src/matchmaker.js?v=20261211-19"></script>
+  <script src="./src/xlsxExporter.js?v=20261211-19"></script>
+  <script src="./src/pdfExporter.js?v=20261211-19"></script>
+  <script src="./src/gradingRubric.js?v=20261211-19"></script>
+  <script src="./src/adminAnalytics.js?v=20261211-19"></script>
+  <script src="./src/app.js?v=20261211-19"></script>
 </body>
 </html>

@@ -361,4 +361,31 @@ test('Post-GR 1 ability recommendation adjusts based on first bout result and cl
   assert.equal(clamped.suggestedAbility, 5.0, 'Ability must clamp at 5.0 max');
 });
 
+test('Clickable student flags cycle cleanly: No Flag -> Red -> Yellow -> No Flag', () => {
+  const { normalizeStudentFlag, cycleStudentFlag } = require('../src/matchmaker');
+  assert.equal(normalizeStudentFlag('RED'), 'red');
+  assert.equal(normalizeStudentFlag('yellow'), 'yellow');
+  assert.equal(normalizeStudentFlag('green'), '');
+  let f = '';
+  f = cycleStudentFlag(f); assert.equal(f, 'red');
+  f = cycleStudentFlag(f); assert.equal(f, 'yellow');
+  f = cycleStudentFlag(f); assert.equal(f, '');
+});
+
+test('findQuickSubCandidates enforces same-sex only and ranks like weight/ability fighters first', () => {
+  const { findQuickSubCandidates } = require('../src/matchmaker');
+  const roster = [
+    { id: 'm1', name: 'Staying Male', weight: 165, sex: 'M', ability: 3.0, active: true },
+    { id: 'm2', name: 'No-Show Male', weight: 168, sex: 'M', ability: 3.0, active: true },
+    { id: 'm3', name: 'Close Sub', weight: 167, sex: 'M', ability: 3.0, active: true, flag: '' },
+    { id: 'm4', name: 'Heavy Far', weight: 235, sex: 'M', ability: 5.0, active: true, flag: '' },
+    { id: 'm5', name: 'Close Red Flagged', weight: 166, sex: 'M', ability: 3.0, active: true, flag: 'red' },
+    { id: 'f1', name: 'Female Same Weight', weight: 165, sex: 'F', ability: 3.0, active: true },
+  ];
+  const cands = findQuickSubCandidates(roster[0], roster, [], { excludeIds: ['m2'] });
+  assert.ok(cands.every((c) => c.fighter.sex === 'M'), 'Must never include opposite sex');
+  assert.ok(!cands.some((c) => c.fighter.id === 'm1' || c.fighter.id === 'm2'), 'Must exclude staying and no-show fighter');
+  assert.equal(cands[0].fighter.id, 'm3', 'Closest unflagged like-weight/ability male should rank first');
+});
+
 console.log(`\nAll ${passed} tests passed.`);

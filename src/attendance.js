@@ -18,6 +18,7 @@ const ATTENDANCE_CYCLE = [
   '',
   'Present',
   'Excused - Medical',
+  'Bed Rest',
   'Excused - SCA',
   'Unexcused',
 ];
@@ -51,6 +52,15 @@ const ATTENDANCE_STATUS_META = {
     shortCode: 'Med',
     accessibleLabel: 'Excused - Medical',
     cssClass: 'att-cell-medical',
+  },
+  'Bed Rest': {
+    value: 'Bed Rest',
+    label: 'Bed Rest',
+    line1: 'Bed Rest',
+    line2: '',
+    shortCode: 'BR',
+    accessibleLabel: 'Bed Rest',
+    cssClass: 'att-cell-bedrest',
   },
   'Excused - SCA': {
     value: 'Excused - SCA',
@@ -195,10 +205,11 @@ function markLessonBlanksPresent(attendanceMap, studentIds, lessonIndex, lessonC
  */
 function computeStudentAttendanceSummary(row) {
   const norm = normalizeAttendanceRow(row, Array.isArray(row) && row.length ? row.length : ATTENDANCE_LESSON_COUNT);
-  const summary = { present: 0, excusedMedical: 0, excusedSca: 0, unexcused: 0, blank: 0, marked: 0, totalLessons: norm.length };
+  const summary = { present: 0, excusedMedical: 0, bedRest: 0, excusedSca: 0, unexcused: 0, blank: 0, marked: 0, totalLessons: norm.length };
   norm.forEach((v) => {
     if (v === 'Present') summary.present += 1;
     else if (v === 'Excused - Medical') summary.excusedMedical += 1;
+    else if (v === 'Bed Rest') summary.bedRest += 1;
     else if (v === 'Excused - SCA') summary.excusedSca += 1;
     else if (v === 'Unexcused') summary.unexcused += 1;
     else summary.blank += 1;
@@ -216,12 +227,13 @@ function computeStudentAttendanceSummary(row) {
  */
 function computeLessonColumnSummary(attendanceMap, studentIds, lessonIndex, lessonCount = ATTENDANCE_LESSON_COUNT) {
   const ids = Array.isArray(studentIds) ? studentIds : [];
-  const summary = { present: 0, excusedMedical: 0, excusedSca: 0, unexcused: 0, blank: 0, marked: 0, total: ids.length };
+  const summary = { present: 0, excusedMedical: 0, bedRest: 0, excusedSca: 0, unexcused: 0, blank: 0, marked: 0, total: ids.length };
   ids.forEach((id) => {
     const row = getStudentAttendanceRow(attendanceMap, id, lessonCount);
     const v = row[lessonIndex] || '';
     if (v === 'Present') summary.present += 1;
     else if (v === 'Excused - Medical') summary.excusedMedical += 1;
+    else if (v === 'Bed Rest') summary.bedRest += 1;
     else if (v === 'Excused - SCA') summary.excusedSca += 1;
     else if (v === 'Unexcused') summary.unexcused += 1;
     else summary.blank += 1;
@@ -238,11 +250,12 @@ function computeLessonColumnSummary(attendanceMap, studentIds, lessonIndex, less
  */
 function computeSectionAttendanceSummary(attendanceMap, studentIds, lessonCount = ATTENDANCE_LESSON_COUNT) {
   const ids = Array.isArray(studentIds) ? studentIds : [];
-  const totals = { present: 0, excusedMedical: 0, excusedSca: 0, unexcused: 0, blank: 0, marked: 0, totalCells: ids.length * lessonCount };
+  const totals = { present: 0, excusedMedical: 0, bedRest: 0, excusedSca: 0, unexcused: 0, blank: 0, marked: 0, totalCells: ids.length * lessonCount };
   ids.forEach((id) => {
     const s = computeStudentAttendanceSummary(getStudentAttendanceRow(attendanceMap, id, lessonCount));
     totals.present += s.present;
     totals.excusedMedical += s.excusedMedical;
+    totals.bedRest += s.bedRest;
     totals.excusedSca += s.excusedSca;
     totals.unexcused += s.unexcused;
     totals.blank += s.blank;
@@ -267,7 +280,7 @@ function buildAttendanceCsv(roster, attendanceMap, lessonCount = ATTENDANCE_LESS
         return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
       });
   const lessonHeaders = Array.from({ length: lessonCount }, (_, i) => `Lesson_${i + 1}`);
-  const header = ['Name', 'Division', 'Weight_lbs', 'Ability', ...lessonHeaders, 'Present', 'Excused_Medical', 'Excused_SCA', 'Unexcused'];
+  const header = ['Name', 'Division', 'Weight_lbs', 'Ability', ...lessonHeaders, 'Present', 'Excused_Medical', 'Bed_Rest', 'Excused_SCA', 'Unexcused'];
   const lines = [header.map(escCell).join(',')];
 
   (Array.isArray(roster) ? roster : []).forEach((s) => {
@@ -281,6 +294,7 @@ function buildAttendanceCsv(roster, attendanceMap, lessonCount = ATTENDANCE_LESS
       ...row,
       sum.present,
       sum.excusedMedical,
+      sum.bedRest,
       sum.excusedSca,
       sum.unexcused,
     ];

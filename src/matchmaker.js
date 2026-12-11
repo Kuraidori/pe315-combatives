@@ -1572,6 +1572,107 @@ function generateMatchups(roster, options = {}) {
   };
 }
 
+const STUDENT_FLAG_CYCLE = ['', 'red', 'yellow'];
+
+function normalizeStudentFlag(flag) {
+  const f = String(flag ?? '').trim().toLowerCase();
+  return f === 'red' || f === 'yellow' ? f : '';
+}
+
+/**
+ * Cycles an instructor flag next to a student's name:
+ * "" (No Flag) -> "red" -> "yellow" -> "" (No Flag)
+ */
+function cycleStudentFlag(currentFlag) {
+  const cur = normalizeStudentFlag(currentFlag);
+  const idx = STUDENT_FLAG_CYCLE.indexOf(cur);
+  return STUDENT_FLAG_CYCLE[(idx + 1) % STUDENT_FLAG_CYCLE.length];
+}
+
+/**
+ * Ranks like-sex, like-weight, and like-ability substitute fighters for a staying opponent
+ * when their scheduled partner is a no-show on GR 1 or GR 2 Scores.
+ * Hard rule: strictly same sex; excludes the staying fighter and the no-show fighter.
+ */
+function findQuickSubCandidates(stayingFighter, roster = [], matchups = [], opts = {}) {
+  if (!stayingFighter) return [];
+  const targetSex = normalizeSex(stayingFighter.sex);
+  if (!targetSex) return [];
+  const excludeIds = new Set([stayingFighter.id, ...(opts.excludeIds || [])].filter(Boolean));
+  const profileKey = opts.profile && NORM_PROFILES[opts.profile] ? opts.profile : 'balanced';
+  const gr2Context = opts.gr2Context || null;
+
+  // Map fighter -> current bout labels + pod membership
+  const boutRefsById = new Map();
+  (matchups || []).forEach((m) => {
+    const n = m.matchNumber || 0;
+    if (m.fighterA) {
+      if (!boutRefsById.has(m.fighterA.id)) boutRefsById.set(m.fighterA.id, []);
+      boutRefsById.get(m.fighterA.id).push(`#${n} BLUE`);
+    }
+    if (m.fighterB) {
+      if (!boutRefsById.has(m.fighterB.id)) boutRefsById.set(m.fighterB.id, []);
+      boutRefsById.get(m.fighterB.id).push(`#${n} GRAY`);
+    }
+  });
+
+  const podLabelById = new Map();
+  const subGroups = buildAdHocSubstitutionGroups(matchups, roster, { filterSex: targetSex });
+  subGroups.forEach((div) => {
+    (div.pods || []).forEach((pod) => {
+      (pod.fighters || []).forEach((f) => {
+        podLabelById.set(f.id, pod.podLabel);
+      });
+    });
+  });
+  const stayingPod = podLabelById.get(stayingFighter.id) || null;
+
+  const stayWt = Number(stayingFighter.weight) || 0;
+  const stayAb = normalizeAbility(stayingFighter.ability);
+  const candidates = [];
+
+  (roster || []).forEach((stu) => {
+    if (!stu || stu.active === false || excludeIds.has(stu.id)) return;
+    if (normalizeSex(stu.sex) !== targetSex) return;
+    const wt = Number(stu.weight) || 0;
+    const ab = normalizeAbility(stu.ability);
+    const weightDiffLbs = Math.round((wt - stayWt) * 10) / 10;
+    const absWeightDiffLbs = Math.abs(weightDiffLbs);
+    const minWt = Math.max(1, Math.min(stayWt, wt));
+    const weightDiffPct = Math.round((absWeightDiffLbs / minWt) * 1000) / 10;
+    const abilityDiff = Math.round(Math.abs(ab - stayAb) * 10) / 10;
+    const evalRes = evaluateMatchup(stayingFighter, { ...stu, sex: targetSex, ability: ab }, profileKey, null, gr2Context);
+    const samePod = Boolean(stayingPod && podLabelById.get(stu.id) === stayingPod);
+    const bouts = boutRefsById.get(stu.id) || [];
+    const flag = normalizeStudentFlag(stu.flag);
+
+    // Lower rankScore = better substitute fit (prioritize same-pod, close weight & skill, non-red flag)
+    const rankScore =
+      weightDiffPct * 2.2 +
+      abilityDiff * 10 +
+      (samePod ? -6 : 0) +
+      (evalRes.isRematch ? 18 : 0) +
+      (flag === 'red' ? 25 : flag === 'yellow' ? 6 : 0);
+
+    candidates.push({
+      fighter: { ...stu, sex: targetSex, ability: ab, flag },
+      samePod,
+      podLabel: podLabelById.get(stu.id) || '',
+      bouts,
+      weightDiffLbs,
+      absWeightDiffLbs,
+      weightDiffPct,
+      abilityDiff,
+      isRematch: Boolean(evalRes.isRematch),
+      fitLabel: evalRes.fitLabel || (weightDiffPct <= 10 && abilityDiff <= 1 ? 'Ideal' : 'Workable'),
+      rankScore,
+    });
+  });
+
+  candidates.sort((a, b) => a.rankScore - b.rankScore || a.absWeightDiffLbs - b.absWeightDiffLbs || a.abilityDiff - b.abilityDiff);
+  return candidates;
+}
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     ABILITY_MIN,
@@ -1580,11 +1681,14 @@ if (typeof module !== 'undefined' && module.exports) {
     ABILITY_DEFAULT,
     NORM_PROFILES,
     WEIGHT_NORMS,
+    STUDENT_FLAG_CYCLE,
     getLetterGrade,
     normalizeAbility,
     normalizeSex,
     normalizeWeight,
     normalizeScore,
+    normalizeStudentFlag,
+    cycleStudentFlag,
     parseRosterText,
     buildGr1Context,
     buildGr2ScoreMap,
@@ -1599,6 +1703,7 @@ if (typeof module !== 'undefined' && module.exports) {
     evaluateMatchup,
     findCrossSectionCandidates,
     buildAdHocSubstitutionGroups,
+    findQuickSubCandidates,
     suggestPostGr1Ability,
     auditMatchups,
     normalizeScheduleAndDoubleTags,

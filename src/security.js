@@ -12,8 +12,8 @@
  * Zero external dependencies. Compatible with browser globals and Node.js CommonJS tests.
  */
 
-const APP_SCHEMA_VERSION = 11;
-const APP_RELEASE_TAG = 'v11.0-attendance-security';
+const APP_SCHEMA_VERSION = 12;
+const APP_RELEASE_TAG = 'v12.0-subpool-flags-pdf';
 
 const DANGEROUS_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const CSV_FORMULA_PREFIX_RE = /^[=+\-@\t\r]/;
@@ -129,6 +129,11 @@ function validateDatabasePayload(payload) {
 function migrateSectionRecord(rawRec, helpers = {}) {
   const rec = rawRec && typeof rawRec === 'object' ? stripDangerousKeys(rawRec) : {};
   if (!Array.isArray(rec.roster)) rec.roster = [];
+  rec.roster = rec.roster.map((stu) => {
+    if (!stu || typeof stu !== 'object') return stu;
+    const rawFlag = String(stu.flag ?? '').trim().toLowerCase();
+    return { ...stu, flag: rawFlag === 'red' || rawFlag === 'yellow' ? rawFlag : '' };
+  });
   if (!Array.isArray(rec.gr1Matchups)) rec.gr1Matchups = [];
   if (!Array.isArray(rec.gr1Byes)) rec.gr1Byes = [];
   if (!Array.isArray(rec.gr2Matchups)) rec.gr2Matchups = [];

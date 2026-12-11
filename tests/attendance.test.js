@@ -17,12 +17,13 @@ function test(name, fn) {
   }
 }
 
-test('Attendance supports exactly 8 lessons by default and cycles through exact 5 states ending in blank', () => {
+test('Attendance supports exactly 8 lessons by default and cycles through exact 6 states ending in blank', () => {
   assert.strictEqual(att.ATTENDANCE_LESSON_COUNT, 8);
   assert.deepStrictEqual(att.ATTENDANCE_CYCLE, [
     '',
     'Present',
     'Excused - Medical',
+    'Bed Rest',
     'Excused - SCA',
     'Unexcused',
   ]);
@@ -30,6 +31,7 @@ test('Attendance supports exactly 8 lessons by default and cycles through exact 
   let v = '';
   v = att.cycleAttendanceStatus(v); assert.strictEqual(v, 'Present');
   v = att.cycleAttendanceStatus(v); assert.strictEqual(v, 'Excused - Medical');
+  v = att.cycleAttendanceStatus(v); assert.strictEqual(v, 'Bed Rest');
   v = att.cycleAttendanceStatus(v); assert.strictEqual(v, 'Excused - SCA');
   v = att.cycleAttendanceStatus(v); assert.strictEqual(v, 'Unexcused');
   v = att.cycleAttendanceStatus(v); assert.strictEqual(v, '');
@@ -41,9 +43,10 @@ test('cycleStudentLessonAttendance persists exact lesson slots independently acr
   const map = {};
   assert.strictEqual(att.cycleStudentLessonAttendance(map, 'stu_1', 0), 'Present');
   assert.strictEqual(att.cycleStudentLessonAttendance(map, 'stu_1', 0), 'Excused - Medical');
+  assert.strictEqual(att.cycleStudentLessonAttendance(map, 'stu_1', 0), 'Bed Rest');
   assert.strictEqual(att.cycleStudentLessonAttendance(map, 'stu_1', 7), 'Present');
   assert.strictEqual(map.stu_1.length, 8);
-  assert.strictEqual(map.stu_1[0], 'Excused - Medical');
+  assert.strictEqual(map.stu_1[0], 'Bed Rest');
   assert.strictEqual(map.stu_1[1], '');
   assert.strictEqual(map.stu_1[7], 'Present');
 
@@ -52,26 +55,26 @@ test('cycleStudentLessonAttendance persists exact lesson slots independently acr
   assert.strictEqual(att.cycleStudentLessonAttendance(map, 'stu_1', -1), '');
 });
 
-test('markLessonBlanksPresent fills only blank cells and preserves Excused/Unexcused marks', () => {
+test('markLessonBlanksPresent fills only blank cells and preserves Excused/Bed Rest/Unexcused marks', () => {
   const map = {
-    stu_1: ['Excused - Medical', '', '', '', '', '', '', ''],
+    stu_1: ['Bed Rest', '', '', '', '', '', '', ''],
     stu_2: ['', '', '', '', '', '', '', ''],
     stu_3: ['Unexcused', '', '', '', '', '', '', ''],
   };
   const changed = att.markLessonBlanksPresent(map, ['stu_1', 'stu_2', 'stu_3'], 0);
   assert.strictEqual(changed, 1);
-  assert.strictEqual(map.stu_1[0], 'Excused - Medical');
+  assert.strictEqual(map.stu_1[0], 'Bed Rest');
   assert.strictEqual(map.stu_2[0], 'Present');
   assert.strictEqual(map.stu_3[0], 'Unexcused');
 });
 
 test('normalizeAttendanceMap strips invalid values and prototype-pollution keys', () => {
   const clean = att.normalizeAttendanceMap({
-    stu_1: ['Present', 'INVALID', 'Excused - SCA'],
+    stu_1: ['Present', 'INVALID', 'Bed Rest', 'Excused - SCA'],
     __proto__: ['Present'],
   });
   assert.strictEqual(Object.prototype.hasOwnProperty.call(clean, '__proto__'), false);
-  assert.deepStrictEqual(clean.stu_1, ['Present', '', 'Excused - SCA', '', '', '', '', '']);
+  assert.deepStrictEqual(clean.stu_1, ['Present', '', 'Bed Rest', 'Excused - SCA', '', '', '', '']);
 });
 
 test('summaries and CSV export compute exact counts with formula-injection protection', () => {
@@ -80,7 +83,7 @@ test('summaries and CSV export compute exact counts with formula-injection prote
     { id: 's2', name: 'Elena Diaz', sex: 'F', weight: 128, ability: 3.5 },
   ];
   const map = {
-    s1: ['Present', 'Excused - Medical', 'Excused - SCA', 'Unexcused', '', '', '', ''],
+    s1: ['Present', 'Excused - Medical', 'Bed Rest', 'Excused - SCA', 'Unexcused', '', '', ''],
     s2: ['Present', 'Present', '', '', '', '', '', ''],
   };
   const col0 = att.computeLessonColumnSummary(map, ['s1', 's2'], 0);
@@ -90,16 +93,18 @@ test('summaries and CSV export compute exact counts with formula-injection prote
   const secSum = att.computeSectionAttendanceSummary(map, ['s1', 's2']);
   assert.strictEqual(secSum.present, 3);
   assert.strictEqual(secSum.excusedMedical, 1);
+  assert.strictEqual(secSum.bedRest, 1);
   assert.strictEqual(secSum.excusedSca, 1);
   assert.strictEqual(secSum.unexcused, 1);
-  assert.strictEqual(secSum.marked, 6);
+  assert.strictEqual(secSum.marked, 7);
 
   const csv = att.buildAttendanceCsv(roster, map, 8, sec.sanitizeCsvCell);
   const lines = csv.split('\n');
   assert.strictEqual(lines.length, 3);
   assert.ok(lines[0].includes('Lesson_1,Lesson_2,Lesson_3,Lesson_4,Lesson_5,Lesson_6,Lesson_7,Lesson_8'));
+  assert.ok(lines[0].includes('Bed_Rest'));
   assert.ok(lines[1].startsWith(`"'=Malicious, Cadet"`), 'CSV formula injection must be neutralized');
-  assert.ok(lines[1].includes('Present,Excused - Medical,Excused - SCA,Unexcused'));
+  assert.ok(lines[1].includes('Present,Excused - Medical,Bed Rest,Excused - SCA,Unexcused'));
 });
 
 if (!process.exitCode) {
